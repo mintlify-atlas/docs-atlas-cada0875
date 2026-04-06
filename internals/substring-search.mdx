@@ -1,0 +1,94 @@
+---
+title: "Substring Search Algorithms"
+description: "How StringZilla selects and implements exact substring search: SWAR baselines, short-needle brute force, Boyer-Moore-Horspool for longer needles, and the unique anomaly-detection heuristic."
+---
+
+Substring search algorithms fall into three broad families: **comparison-based**, **automaton-based**, and **bit-parallel**. StringZilla picks the best strategy depending on needle length and available hardware.
+
+## Algorithm selection by needle length
+
+| Needle length | Algorithm | Notes |
+|---------------|-----------|-------|
+| 1–4 bytes | Brute force + SIMD | Checking every position is cheapest at this scale |
+| 5–256 bytes | Boyer-Moore-Horspool (BMH) + Raita heuristic | Stack-allocated bad-character table |
+| >256 bytes | BMH with full bad-character table | Table exceeds stack; heap fallback |
+| No SIMD | SWAR on 64-bit words | 8 bytes per iteration on any 64-bit CPU |
+
+## SWAR baseline
+
+When no SIMD is available, StringZilla uses **SWAR** (SIMD Within A Register): it packs 8 characters into a 64-bit integer and tests all 8 positions simultaneously with bitwise tricks. This baseline already outperforms LibC on most platforms when misaligned loads are permitted.
+
+## Short needles (1–4 bytes): brute force with SIMD
+
+For very short needles, every load already covers a meaningful fraction of the needle. Loading multiple offsets and comparing with SIMD is fastest. No skip table is needed or beneficial.
+
+A representative example for 2-byte needles from `include/stringzilla/find.h`:
+
+```c
+// sz_find_2byte_serial_ — lines 422–463 of find.h
+// Loads 8 bytes at a time, checks both positions of the 2-byte needle
+// simultaneously using SWAR bit manipulation.
+```
+
+## Mid-length needles (≤256 bytes): Boyer-Moore-Horspool with Raita heuristic
+
+For needles up to 256 bytes, StringZilla uses a **stack-allocated** bad-character shift table (256 bytes). The shift table stays small enough to avoid heap allocation entirely.
+
+The `std::string::find` in the C++ Standard Library uses BMH with Raita's heuristic: before comparing the full needle, it checks the first, last, and middle characters. StringZilla also does this but adds a smarter offset selection step.
+
+```c
+// sz_find_horspool_upto_256bytes_serial_ — lines 620–667 of find.h
+// Raita: match last byte first, then first byte, then middle byte
+// before falling back to full comparison.
+```
+
+## The anomaly heuristic: `sz_locate_needle_anomalies_`
+
+StringZilla's unique optimization is a pre-processing step that finds the **most unique positions** within the needle — characters that are least likely to appear in typical text. SIMD backends compare the haystack against these positions first, drastically reducing false-positive comparisons on repetitive input.
+
+```c
+// sz_locate_needle_anomalies_ — lines 244–305 of include/stringzilla/find.h
+// Selects up to 3 positions in the needle with the rarest characters.
+// Avoids the degenerate case of "aaaa...b" where Raita's first/last/middle
+// heuristic fails because all positions are the same repeated character.
+```
+
+This makes StringZilla practical for non-English corpora (CJK, biological sequences) where naive heuristics degrade.
+
+## Long needles: full BMH bad-character table
+
+Needles longer than 256 bytes get a full bad-character shift table. The worst-case complexity is still O(h·n) but the average skip distance is large enough to stay near O(h/n) for random text.
+
+## Complexity bounds
+
+| Algorithm | Average | Worst case |
+|-----------|---------|------------|
+| SWAR brute force | O(h) | O(h·n) |
+| Boyer-Moore-Horspool | O(h/n) | O(h·n) |
+| Apostolico-Giancarlo | O(h/n) | **O(h)** |
+
+The Apostolico-Giancarlo algorithm guarantees O(h) worst-case but its branchy control flow resists vectorization. StringZilla deliberately does not use it.
+
+## Deprecated approaches
+
+The following algorithms were evaluated and removed:
+
+- **Apostolico-Giancarlo**: control flow is too complex for efficient SIMD vectorization.
+- **Shift-Or (Bitap)** for short needles: slower than the SWAR baseline.
+- **Horspool bad-character check in SIMD backends**: only effective for very long needles with highly uneven character distributions; a generalized "character-in-set" check is needed first.
+
+## Multiple substring search
+
+Most multi-pattern algorithms are built on the Aho-Corasick automaton. The naive implementation has several performance problems:
+
+- Allocates disjoint memory for each Trie node — poor cache locality.
+- Heavy pointer chasing limits speculative execution.
+- Many branches are hard to predict.
+- Processes text one character at a time.
+
+Sparse DFA representations improve cache friendliness but require extra work for state transitions. This is an active area of research in StringZilla.
+
+## Further reading
+
+- [Exact String Matching Algorithms in Java](https://www-igm.univ-mlv.fr/~lecroq/string) — comprehensive survey of all major families.
+- [SIMD-friendly algorithms for substring searching](http://0x80.pl/articles/simd-strfind.html) — practical SIMD patterns for modern CPUs.

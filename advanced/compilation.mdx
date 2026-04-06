@@ -1,0 +1,212 @@
+---
+title: "Compilation & Configuration"
+description: "All compile-time flags for StringZilla: debug, SIMD family selection, CUDA PTX, LibC override, STL compatibility, and CMake variables."
+---
+
+StringZilla is a header-only library by default. Its behavior is controlled through preprocessor macros set before including the headers, and through CMake variables when using the bundled build system.
+
+## Debug
+
+### `SZ_DEBUG`
+
+Enables bounds checking and assertion logging. In C++, bounds checking normally mirrors what `std::string` does. Setting `SZ_DEBUG=1` turns on more aggressive checks.
+
+```c
+#define SZ_DEBUG 1
+#include <stringzilla/stringzilla.h>
+```
+
+If not explicitly set, the value is inferred from the build type (`NDEBUG` / `_DEBUG`).
+
+---
+
+## x86 SIMD families
+
+StringZilla names its x86 backends after the Intel CPU generations that introduced them.
+
+| Flag | ISA | Notes |
+|------|-----|-------|
+| `SZ_USE_GOLDMONT` | SSE 4.2 + AES-NI (Goldmont) | Low-power Atom cores |
+| `SZ_USE_WESTMERE` | SSE 4.2 + AES-NI | First mainstream AES-NI |
+| `SZ_USE_HASWELL` | AVX2 | Widely available since 2013 |
+| `SZ_USE_SKYLAKE` | AVX-512 F/BW/VL | Xeon Scalable, some desktop i9 |
+| `SZ_USE_ICE` | AVX-512 VBMI + wider AES | Ice Lake Xeon and newer |
+
+Default values are inferred at compile time based on compiler support and the target architecture. Set a flag to `0` to disable a backend explicitly.
+
+```cmake
+# Example: disable AVX-512 on a deployment target that doesn't support it
+target_compile_definitions(my_app PRIVATE SZ_USE_SKYLAKE=0 SZ_USE_ICE=0)
+```
+
+---
+
+## ARM NEON
+
+| Flag | Description |
+|------|-------------|
+| `SZ_USE_NEON` | 128-bit NEON instructions |
+| `SZ_USE_NEON_AES` | NEON + hardware AES (`AESE`/`AESD`) |
+| `SZ_USE_NEON_SHA` | NEON + SHA acceleration |
+
+---
+
+## ARM SVE / SVE2
+
+| Flag | Description |
+|------|-------------|
+| `SZ_USE_SVE` | Scalable Vector Extension (128–2048 bit) |
+| `SZ_USE_SVE2` | SVE2 extensions |
+| `SZ_USE_SVE2_AES` | SVE2 + hardware AES |
+
+### `SZ_ENFORCE_SVE_OVER_NEON`
+
+SVE is expected to supersede NEON but is not always faster due to equal register file sizes and higher instruction complexity. By default, SVE is used selectively for algorithms that benefit from it. Setting this flag forces SVE everywhere.
+
+```c
+#define SZ_ENFORCE_SVE_OVER_NEON 1
+```
+
+<Warning>
+Enabling `SZ_ENFORCE_SVE_OVER_NEON` often results in lower throughput. Measure before committing to this setting.
+</Warning>
+
+---
+
+## CUDA PTX
+
+| Flag | Description |
+|------|-------------|
+| `SZ_USE_CUDA` | Enables base CUDA PTX support |
+| `SZ_USE_KEPLER` | Enables Kepler-level PTX instructions |
+| `SZ_USE_HOPPER` | Enables Hopper-level PTX instructions (H100) |
+
+Default values are inferred from the CUDA toolkit version and target architecture (`-arch` flag).
+
+---
+
+## Dynamic dispatch
+
+### `SZ_DYNAMIC_DISPATCH`
+
+By default, StringZilla is header-only and the backend is fixed at compile time. When `SZ_DYNAMIC_DISPATCH=1`, the library detects the CPU features at runtime and dispatches to the best available implementation.
+
+This flag is used to build the `stringzilla.so` shared library and the Python extension module.
+
+```bash
+cmake -D STRINGZILLA_BUILD_SHARED=1 -B build_shared
+cmake --build build_shared
+```
+
+---
+
+## Misaligned loads
+
+### `SZ_USE_MISALIGNED_LOADS`
+
+When enabled, many byte-level operations use word-sized (64-bit) loads, which can significantly accelerate the SWAR backend by processing 8 bytes at a time instead of 1.
+
+Default is **enabled on x86** (where unaligned accesses are fast) and **disabled on other architectures**.
+
+```c
+#define SZ_USE_MISALIGNED_LOADS 1
+```
+
+---
+
+## LibC integration
+
+### `SZ_AVOID_LIBC`
+
+Disables inclusion of standard C library headers. Useful on bare-metal or embedded targets without a libc.
+
+### `SZ_OVERRIDE_LIBC`
+
+When set, StringZilla exports symbols with the same names as common LibC functions (`memcpy`, `memmove`, `memset`, etc.). Combined with `LD_PRELOAD`, this lets you accelerate existing applications **without recompiling them**.
+
+```bash
+# Build a shared library that overrides LibC symbols
+cmake -D STRINGZILLA_BUILD_SHARED=1 \
+      -D SZ_OVERRIDE_LIBC=1 \
+      -B build_preload
+cmake --build build_preload
+
+# Inject it into any process at runtime
+LD_PRELOAD="$PWD/build_preload/libstringzilla_shared.so" your_application
+```
+
+<Note>
+StringZilla's `memcpy(NULL, NULL, 0)` is well-defined, unlike some LibC implementations. The override also adds this safety guarantee.
+</Note>
+
+---
+
+## STL compatibility
+
+### `SZ_AVOID_STL`
+
+Disables implicit conversions between `std::string` / `std::string_view` and `sz::string` / `sz::string_view`. Also excludes `<string>` and `<string_view>` headers from compilation, reducing build times.
+
+### `SZ_SAFETY_OVER_COMPATIBILITY`
+
+Disables overloads of `replace`, `insert`, `erase`, and similar functions that mirror the STL API but are considered error-prone. The StringZilla-native API (signed indices, consistent argument order) remains fully available.
+
+```cpp
+#define SZ_SAFETY_OVER_COMPATIBILITY 1
+#include <stringzilla/stringzilla.hpp>
+
+sz::string s = "hello";
+s.sub(1, -1);    // StringZilla-native slicing, still works
+// s.replace(1, 2, "abc", 1); // disabled — ambiguous overload
+```
+
+---
+
+## CMake variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `STRINGZILLA_BUILD_SHARED` | `OFF` | Build `stringzilla_shared` shared library |
+| `STRINGZILLA_BUILD_TEST` | `OFF` | Build the test suite |
+| `STRINGZILLA_BUILD_BENCHMARK` | `OFF` | Build the benchmark executables |
+| `STRINGZILLA_TARGET_ARCH` | (native) | Target microarchitecture, equivalent to GCC's `-march` |
+
+### Building tests and benchmarks
+
+```bash
+# Tests only
+cmake -D CMAKE_BUILD_TYPE=Debug \
+      -D STRINGZILLA_BUILD_TEST=1 \
+      -B build_debug
+cmake --build build_debug
+
+# Benchmarks only
+cmake -D CMAKE_BUILD_TYPE=Release \
+      -D STRINGZILLA_BUILD_BENCHMARK=1 \
+      -B build_release
+cmake --build build_release
+```
+
+### Targeting a specific microarchitecture
+
+```bash
+cmake -D CMAKE_BUILD_TYPE=Release \
+      -D STRINGZILLA_BUILD_BENCHMARK=1 \
+      -D STRINGZILLA_TARGET_ARCH="haswell" \
+      -B build_haswell
+cmake --build build_haswell
+```
+
+Common values for `STRINGZILLA_TARGET_ARCH`: `ivybridge`, `haswell`, `skylake`, `sapphirerapids`, `aarch64`.
+
+---
+
+## Performance tuning macros
+
+These macros are rarely needed but available for embedded or highly specialized targets.
+
+| Macro | Default | Description |
+|-------|---------|-------------|
+| `SZ_SWAR_THRESHOLD` | `24` | Minimum length to use SWAR over scalar loops |
+| `SZ_CACHE_LINE_WIDTH` | `64` | Cache-line size in bytes |
+| `SZ_CACHE_SIZE` | `1048576` | Combined L1d + L2 cache size in bytes |

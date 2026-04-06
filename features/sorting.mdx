@@ -1,0 +1,129 @@
+---
+title: "Sorting"
+description: "Arg-sort string collections up to 4× faster than std::sort and numpy.argsort, using pointer-sized N-gram radix partitioning and SIMD-accelerated QuickSort."
+---
+
+StringZilla sorts string collections by returning a **permutation of sorted indices** rather than copying or rearranging the strings themselves. This is the same model as `numpy.argsort` and is the natural fit for database-style workloads where you need the sorted order of a column without physically reordering the rows.
+
+## Why argsort?
+
+- **No copies.** Strings stay in their original memory. Only an integer index array is shuffled.
+- **Memory efficient.** The `Strs` object in Python has only 4 bytes of overhead per chunk for datasets under 4 GB.
+- **Platform-consistent API.** `qsort_r` has a different argument order on Linux vs macOS vs BSDs — StringZilla avoids that inconsistency entirely.
+
+## C API
+
+Define an `sz_sequence_t` with callbacks that return the start pointer and length of each element, then call `sz_sequence_argsort`:
+
+```c
+#include <stringzilla/sort.h>
+
+// Example: array of null-terminated C strings
+char const *strings[] = {"banana", "apple", "cherry"};
+
+sz_sequence_t seq;
+sz_sequence_from_null_terminated_strings(strings, 3, &seq);
+
+sz_sorted_idx_t order[3];
+sz_status_t status = sz_sequence_argsort(&seq, NULL /*default allocator*/, order);
+// order == {1, 0, 2}  (apple < banana < cherry)
+```
+
+`sz_sequence_t` is a generic container:
+
+```c
+typedef struct sz_sequence_t {
+    void const *handle;   // opaque user data passed to the callbacks
+    sz_size_t count;
+    sz_sequence_member_start_t  get_start;   // (handle, idx) -> sz_cptr_t
+    sz_sequence_member_length_t get_length;  // (handle, idx) -> sz_size_t
+} sz_sequence_t;
+```
+
+Pass `NULL` for the allocator to use the default system allocator. Pass `sz_bad_alloc_k` or check the return code if allocation may fail.
+
+## C++ API
+
+```cpp
+#include <stringzilla/stringzilla.hpp>
+namespace sz = ashvardanian::stringzilla;
+
+std::vector<std::string> words = {"banana", "apple", "cherry"};
+
+// Shortcut — builds the sequence and order vector for you
+std::vector<sz_sorted_idx_t> order = sz::argsort(words);
+
+// Or with a custom string-extractor (maps each element to a string_view)
+std::vector<sz_sorted_idx_t> order2 = sz::argsort(words,
+    [](std::string const &s) -> sz::string_view { return s; });
+```
+
+## Python API
+
+```python
+from stringzilla import Str, Strs
+
+text = Str(open("corpus.txt").read())
+lines: Strs = text.split(separator="\n")  # 4 bytes overhead per line
+
+# Sorted copy (new Strs in lexicographic order)
+lines_sorted: Strs = lines.sorted()
+
+# Permutation of indices (like numpy.argsort)
+order: tuple = lines.argsort()
+
+# Shuffle all lines, return a new Strs
+lines_shuffled: Strs = lines.shuffled(seed=42)
+
+# Random sample of one line
+sample = lines.sample(seed=42)
+```
+
+Slicing is supported after any of these operations:
+
+```python
+lines[::3]      # every third line
+lines[1::2]     # every odd line
+lines[:-100:-1] # last 100 lines in reverse
+```
+
+## Performance
+
+Sorting ~8 million English words on a 1 GB corpus:
+
+| Implementation | x86 | ARM |
+|---|---|---|
+| `qsort_r` | 3.55 s | 5.77 s |
+| `std::sort` | 2.79 s | 4.02 s |
+| `numpy.argsort` | 7.58 s | 13.00 s |
+| **`sz_sequence_argsort`** | **1.91 s** | **2.37 s** |
+
+<Tip>
+For datasets under 4 GB, StringZilla's `Strs` object uses only 4 bytes per element of overhead, making it practical to keep millions of string slices in memory simultaneously.
+</Tip>
+
+## Algorithm internals
+
+The core algorithm processes strings as pointer-sized **N-grams** (7 bytes on 64-bit, 3 bytes on 32-bit), packing each slice into a single integer. This lets the inner loop sort integers rather than compare characters:
+
+<Steps>
+
+<Step title="Export N-grams">
+For each string, copy its first 7 bytes (or fewer if shorter) into a `sz_pgram_t` integer, with the byte count encoded in the last byte. Strings shorter than 7 bytes are zero-padded, so their N-gram sorts correctly before longer ones with the same prefix.
+</Step>
+
+<Step title="Integer QuickSort">
+Run a 3-way Dutch National Flag QuickSort on the N-gram integers. On Skylake (AVX-512) the partition step uses `_mm512_cmplt_epu64_mask` / `_mm512_mask_compressstoreu_epi64` to scatter elements in parallel, cutting branch overhead significantly.
+</Step>
+
+<Step title="Recurse on ties">
+Groups of strings with identical N-grams are recursed on with the next 7-character window (`start_character += 7`), until all ties are resolved.
+</Step>
+
+<Step title="Stabilize (optional)">
+Call `sz_sequence_argsort_stabilize` if you need a stable sort (equal elements preserve their original relative order).
+</Step>
+
+</Steps>
+
+For very small collections (≤ 32 elements) a simple insertion sort is used directly, avoiding allocator overhead.

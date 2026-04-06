@@ -1,97 +1,96 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "StringZilla"
+description: "Up to 100x faster string operations for C, C++, Python, Rust, JavaScript, Swift, and Go — powered by SIMD, SWAR, and GPU acceleration."
 ---
 
-## Setting up
+StringZilla is a high-performance string library that replaces slow standard library string operations with SIMD-accelerated and GPU-parallel alternatives. It delivers **up to 10x faster CPU throughput** and **100x faster GPU kernels** for search, hashing, sorting, edit distances, and more — across 8 programming languages.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install StringZilla and run your first accelerated string operation in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Performance" icon="gauge-high" href="/performance">
+    See benchmarks comparing StringZilla against libc, STL, and other libraries
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Python Guide" icon="python" href="/languages/python">
+    Drop-in `Str` replacement for Python's built-in `str` with memory-mapped file support
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="C / C++ Guide" icon="code" href="/languages/c-cpp">
+    Header-only library upgrading `<string.h>` and `<string>` with zero dependencies
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What StringZilla does
 
-Everything you need to create world-class documentation.
+StringZilla accelerates the most common string operations that standard libraries handle poorly:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="Substring Search" icon="magnifying-glass" href="/features/search">
+    `sz_find` outperforms `strstr` and `memmem` by up to 10x using AVX-512, NEON, and SVE
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Hashing" icon="hashtag" href="/features/hashing">
+    Stable 64-bit non-cryptographic hash plus SHA-256 with streaming support
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Sorting" icon="arrow-down-a-z" href="/features/sorting">
+    `sz_sequence_argsort` sorts 8M English words faster than `qsort`, `std::sort`, or NumPy
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="Edit Distance" icon="pen-to-square" href="/features/edit-distance">
+    Levenshtein, Needleman-Wunsch, and Smith-Waterman — parallelized across CPU and GPU
   </Card>
-</Columns>
+  <Card title="Unicode" icon="globe" href="/features/unicode">
+    Case-folding and case-insensitive search over 1M+ Unicode codepoints
+  </Card>
+  <Card title="Fingerprints" icon="fingerprint" href="/features/fingerprints">
+    Rolling MinHash sketches for large-scale document similarity at GPU scale
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Language support
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+StringZilla ships native bindings for 7 languages:
+
+<CardGroup cols={2}>
+  <Card title="Python" icon="python" href="/languages/python">
+    Install via `pip install stringzilla` — `Str`, `Strs`, `File`, `Hasher`, `Sha256`
+  </Card>
+  <Card title="Rust" icon="rust" href="/languages/rust">
+    Install via `cargo add stringzilla` — `StringZilla` trait, `sz::Hasher`, `szs` module
+  </Card>
+  <Card title="JavaScript" icon="js" href="/languages/javascript">
+    Install via `npm install stringzilla` — zero-copy `Buffer` APIs
+  </Card>
+  <Card title="Go" icon="golang" href="/languages/go">
+    Install via `go get github.com/ashvardanian/stringzilla/golang`
+  </Card>
+  <Card title="Swift" icon="swift" href="/languages/swift">
+    Add via Swift Package Manager — `String+StringZilla` extension
+  </Card>
+  <Card title="C / C++" icon="c" href="/languages/c-cpp">
+    Single header: `stringzilla/stringzilla.h` and `stringzilla/stringzilla.hpp`
+  </Card>
+</CardGroup>
+
+## Get started
+
+<Steps>
+  <Step title="Install StringZilla">
+    Pick your language and install the package — Python, Rust, JavaScript, Go, Swift, or C/C++.
+    See the [Quick Start guide](/quickstart) for all installation methods.
+  </Step>
+  <Step title="Replace standard library calls">
+    Swap `str.find()` for `sz.find()`, `strstr` for `sz_find`, or `std::string` for `sz::string`.
+    The API is designed to be familiar to existing users.
+  </Step>
+  <Step title="Process large datasets efficiently">
+    Use `Str(File(...))` in Python or `sz_sequence_argsort` in C to handle gigabyte-scale corpora
+    with minimal memory overhead via memory mapping and lazy iterators.
+  </Step>
+  <Step title="Scale to GPU for batch workloads">
+    Use `stringzillas` (Python) or `szs` (Rust/C++) to run Levenshtein distances and MinHash
+    fingerprints across millions of string pairs on CUDA GPUs.
+  </Step>
+</Steps>
+
+<Note>
+  StringZilla is Apache-2.0 licensed. Contributions and bindings for additional languages are welcome via [GitHub](https://github.com/ashvardanian/stringzilla).
+</Note>

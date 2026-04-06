@@ -1,0 +1,111 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "StringZilla",
+  "projectDescription": "A high-performance string library using SIMD and SWAR techniques to deliver up to 100x faster search, hashing, sorting, edit distances, and memory operations across C, C++, Python, Rust, JavaScript, Swift, and Go.",
+  "theme": "aspen",
+  "primaryColor": "#585042",
+  "lightColor": "#ded3ca",
+  "darkColor": "#040404",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "performance"
+            ]
+          },
+          {
+            "group": "Language Guides",
+            "pages": [
+              "languages/python",
+              "languages/c-cpp",
+              "languages/rust",
+              "languages/javascript",
+              "languages/swift",
+              "languages/go"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/search",
+              "features/hashing",
+              "features/sorting",
+              "features/edit-distance",
+              "features/unicode",
+              "features/fingerprints"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/cuda-gpu",
+              "advanced/compilation",
+              "advanced/memory-management"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Internals",
+        "groups": [
+          {
+            "group": "Algorithms",
+            "pages": [
+              "internals/substring-search",
+              "internals/edit-distance-algorithm",
+              "internals/bioinformatics",
+              "internals/hashing-design"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "internals/architecture",
+              "internals/contributing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Up to 10x faster substring search on CPU using SIMD (AVX-512, NEON, SVE) and SWAR",
+    "Up to 100x faster GPU kernels for batch string operations via CUDA",
+    "Levenshtein edit distance, Needleman-Wunsch, and Smith-Waterman alignment scoring",
+    "Rolling MinHash fingerprints for large-scale document similarity and information retrieval",
+    "Non-cryptographic 64-bit hashing and SHA-256 cryptographic checksums",
+    "Unicode case-folding and case-insensitive UTF-8 search covering 1M+ codepoints",
+    "Memory-efficient lazy iterators and compressed string collections (Strs)",
+    "Small String Optimization (SSO) C/C++ string class fitting 22 chars on stack",
+    "Bindings for C, C++, Python, Rust, JavaScript, Swift, and Go",
+    "Header-only C/C++ with optional dynamic dispatch for runtime CPU feature detection"
+  ],
+  "publicApiSurface": [
+    "sz_find / sz_rfind — substring search (C API)",
+    "sz_find_byte / sz_rfind_byte — single-byte search (C API)",
+    "sz_find_byteset / sz_rfind_byteset — character-set search (C API)",
+    "sz_hash / sz_hash_state_t — non-cryptographic hashing (C API)",
+    "sz_sha256_state_t — SHA-256 cryptographic checksums (C API)",
+    "sz_utf8_case_fold / sz_utf8_case_insensitive_find — Unicode operations (C API)",
+    "sz_sequence_argsort — string collection sorting (C API)",
+    "sz::string_view / sz::string — STL-compatible C++ classes",
+    "sz::argsort / sz::concatenate — C++ utilities",
+    "stringzilla.Str / stringzilla.Strs — Python high-level classes",
+    "stringzilla.File — memory-mapped file support (Python)",
+    "sz.hash / sz.Hasher / sz.Sha256 — Python hashing API",
+    "sz.utf8_case_fold / sz.utf8_case_insensitive_find — Python Unicode API",
+    "stringzillas.LevenshteinDistances — batch edit distance engine (Python/Rust/C++)",
+    "stringzillas.NeedlemanWunsch / SmithWaterman — alignment scoring engines",
+    "stringzillas.Fingerprints — rolling MinHash fingerprint engine",
+    "szs.DeviceScope — CPU/GPU device selection (Python/Rust/C++)",
+    "StringZilla trait — Rust extension trait for &str, String, Cow<str>",
+    "sz::find / sz::findLast — JavaScript Buffer search API",
+    "sz.utf8CaseFold / sz.Utf8CaseInsensitiveNeedle — JavaScript Unicode API"
+  ]
+}

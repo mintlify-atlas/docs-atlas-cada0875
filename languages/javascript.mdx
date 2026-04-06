@@ -1,0 +1,167 @@
+---
+title: "JavaScript"
+description: "Use StringZilla in Node.js for fast zero-copy string search, hashing, SHA-256, and Unicode case folding via Buffer APIs."
+---
+
+## Installation
+
+```bash
+npm install stringzilla
+```
+
+Check which SIMD backends are active:
+
+```bash
+# CommonJS
+node -p "require('stringzilla').default.capabilities"
+
+# ESM
+node -e "import('stringzilla').then(m => console.log(m.default.capabilities)).catch(console.error)"
+```
+
+---
+
+## Import
+
+<CodeGroup>
+  ```javascript ESM
+  import sz from 'stringzilla';
+  ```
+  ```javascript CommonJS
+  const sz = require('stringzilla').default;
+  ```
+</CodeGroup>
+
+<Note>
+All search functions accept `Buffer` inputs and return `BigInt` offsets. Convert strings with `Buffer.from('text')`.
+</Note>
+
+---
+
+## Search
+
+```javascript
+import sz from 'stringzilla';
+
+const haystack = Buffer.from('Hello, world!');
+const needle   = Buffer.from('world');
+
+// Substring search — returns BigInt, -1n if not found
+const firstIndex = sz.find(haystack, needle);      // 7n
+const lastIndex  = sz.findLast(haystack, needle);  // 7n
+
+// Single byte (pass the numeric byte value)
+const firstO = sz.findByte(haystack, 'o'.charCodeAt(0));  // 4n
+
+// Byte-set search — find first/last byte that belongs to a set
+const firstVowel = sz.findByteFrom(haystack, Buffer.from('aeiou'));      // 1n
+const lastVowel  = sz.findLastByteFrom(haystack, Buffer.from('aeiou'));  // 8n
+```
+
+---
+
+## Count
+
+```javascript
+// Non-overlapping matches (default)
+const lCount = sz.count(haystack, Buffer.from('l'));               // 3n
+
+// Overlapping matches
+const llOverlap = sz.count(haystack, Buffer.from('ll'), true);    // 1n
+```
+
+---
+
+## Equality and ordering
+
+```javascript
+const isEqual = sz.equal(Buffer.from('a'), Buffer.from('a'));        // true
+const order   = sz.compare(Buffer.from('a'), Buffer.from('b'));      // -1
+// compare returns -1 (less), 0 (equal), or 1 (greater)
+```
+
+---
+
+## Byte sum
+
+```javascript
+const byteSum = sz.byteSum(haystack);  // BigInt sum of all byte values
+```
+
+---
+
+## Unicode
+
+StringZilla implements full Unicode case folding (including `ß → ss`, `ﬁ → fi`, `µ → μ`):
+
+```javascript
+import sz from 'stringzilla';
+
+// Case folding — returns a UTF-8 Buffer
+const folded = sz.utf8CaseFold(Buffer.from('Straße'));
+console.log(folded.toString('utf8'));  // "strasse"
+
+const folded2 = sz.utf8CaseFold(Buffer.from('ofﬁce'));
+console.log(folded2.toString('utf8')); // "office" (U+FB01 ligature)
+```
+
+Case-insensitive substring search returns `{ index: BigInt, length: BigInt }`:
+
+```javascript
+const text = Buffer.from(
+    "Die Temperaturschwankungen im kosmischen Mikrowellenhintergrund sind ein Maß von etwa 20 µK.\n" +
+    "Typografisch sieht man auch: ein Maß von etwa 20 μK."
+);
+const pattern = Buffer.from("EIN MASS VON ETWA 20 μK");
+
+const first = sz.utf8CaseInsensitiveFind(text, pattern);
+// { index: 69n, length: ... }
+```
+
+For repeated searches with the same needle, pre-compile it once:
+
+```javascript
+const needle = new sz.Utf8CaseInsensitiveNeedle(pattern);
+const result = needle.findIn(text);
+console.log(result.index === first.index);  // true
+```
+
+<Tip>
+Pass `true` as the third argument to `utf8CaseFold` or `utf8CaseInsensitiveFind` to validate UTF-8 and throw on invalid input.
+</Tip>
+
+---
+
+## Hashing
+
+```javascript
+import sz from 'stringzilla';
+
+// One-shot — stable 64-bit output across all platforms (returns BigInt)
+const hash = sz.hash(Buffer.from('Hello, world!'), 42);
+
+// Incremental
+const hasher = new sz.Hasher(42);   // seed: 42
+hasher.update(Buffer.from('Hello, '));
+hasher.update(Buffer.from('world!'));
+const streamedHash = hasher.digest();  // BigInt
+console.assert(hash === streamedHash);
+```
+
+---
+
+## SHA-256
+
+```javascript
+import sz from 'stringzilla';
+
+// One-shot — returns a Buffer (32 bytes)
+const digest = sz.sha256(Buffer.from('Hello, world!'));
+
+// Incremental
+const hasher = new sz.Sha256();
+hasher.update(Buffer.from('Hello, '));
+hasher.update(Buffer.from('world!'));
+const digestBuffer = hasher.digest();    // Buffer (32 bytes)
+const digestHex    = hasher.hexdigest(); // string (64 hex chars)
+```

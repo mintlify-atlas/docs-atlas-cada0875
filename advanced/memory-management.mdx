@@ -1,0 +1,246 @@
+---
+title: "Memory Management"
+description: "How StringZilla handles memory: no-ownership search ops, Small String Optimization in C and C++, Python memory-mapped files, lazy iterators, PyArrow zero-copy, and GPU unified memory."
+---
+
+StringZilla is designed to minimize allocations. Most operations are non-owning views over existing memory. Where ownership is needed, a compact string type with Small String Optimization (SSO) is provided.
+
+## No-ownership operations
+
+Search, hash, comparison, and character-set operations all work on `sz_string_view_t` / `sz::string_view` — plain pointer + length pairs that borrow memory they don't own.
+
+```c
+sz_string_view_t haystack = {your_text, your_text_length};
+sz_string_view_t needle = {pattern, pattern_length};
+
+// No allocation — works on borrowed memory
+sz_cptr_t match = sz_find(haystack.start, haystack.length, needle.start, needle.length);
+```
+
+---
+
+## `sz_string_t` and Small String Optimization
+
+The `sz_string_t` union stores short strings inline on the stack (up to 22 characters) and heap-allocates only when the string grows beyond that threshold.
+
+```c
+typedef union sz_string_t {
+    struct internal {
+        sz_ptr_t start;
+        sz_u8_t length;
+        char chars[SZ_STRING_INTERNAL_SPACE]; // ends with null terminator
+    } internal;
+
+    struct external {
+        sz_ptr_t start;
+        sz_size_t length;
+        sz_size_t space;   // heap-allocated buffer length
+        sz_size_t padding;
+    } external;
+} sz_string_t;
+```
+
+### SSO comparison across implementations
+
+| Implementation | `sizeof(string)` | SSO capacity |
+|----------------|-----------------|-------------|
+| `libstdc++` GCC 13 | 32 bytes | 15 chars |
+| `libc++` Clang 17 | 24 bytes | **22 chars** |
+| StringZilla | 32 bytes | **22 chars** |
+
+StringZilla matches Clang's SSO capacity while using a 32-byte layout that avoids branches when determining whether the string is on the stack.
+
+### C API for `sz_string_t`
+
+<Steps>
+  <Step title="Initialize">
+    ```c
+    sz_memory_allocator_t allocator;
+    sz_string_t string;
+
+    sz_string_init(&string);
+    assert(sz_string_is_on_stack(&string)); // == sz_true_k
+    ```
+  </Step>
+  <Step title="Grow and append">
+    ```c
+    // Optional: pre-allocate heap space
+    sz_string_grow(&string, 100, &allocator);
+
+    // Append at position 0 and at the end
+    sz_string_expand(&string, 0, "_Hello_", 7, &allocator);
+    sz_string_expand(&string, SZ_SIZE_MAX, "world", 5, &allocator);
+    sz_string_erase(&string, 0, 1); // remove the leading underscore
+    ```
+  </Step>
+  <Step title="Inspect">
+    ```c
+    sz_ptr_t start;
+    sz_size_t length, space;
+    sz_bool_t is_external;
+
+    sz_string_unpack(string, &start, &length, &space, &is_external);
+    // start points to "Hello_world", length == 11
+    ```
+  </Step>
+  <Step title="Reclaim and free">
+    ```c
+    sz_string_shrink_to_fit(&string, &allocator);
+    sz_string_free(&string, &allocator);
+    ```
+  </Step>
+</Steps>
+
+<Note>
+`sz_string_t` allows embedded null bytes. To print safely, pass the length explicitly: `printf("%.*s\n", (int)length, start)`.
+</Note>
+
+---
+
+## C++ `sz::string`
+
+The C++ wrapper exposes the same 32-byte, 22-char SSO string via `sz::string`. It mirrors `std::string`'s interface while adding safer signed-index helpers.
+
+```cpp
+#include <stringzilla/stringzilla.hpp>
+namespace sz = ashvardanian::stringzilla;
+
+sz::string s = "Hello, world!"; // on the stack — 13 chars < 22
+s.push_back('!');               // still on the stack
+s += " Some longer text that exceeds twenty-two characters"; // moves to heap
+```
+
+---
+
+## Python: memory-mapped files with `File`
+
+The `File` class memory-maps a file from disk without loading its contents into RAM. The mapping is immutable and can be shared across processes.
+
+```python
+from stringzilla import Str, File
+
+text = Str(File("enwik9.txt"))  # maps ~1 GB file — no RAM copy
+lines = text.split(separator="\n")
+```
+
+This is useful for processing large datasets (e.g. Common Crawl, RedPajama) across multiple worker processes:
+
+```python
+import multiprocessing
+from stringzilla import Str, File
+
+text = Str(File("enwik9.txt"))
+lines = text.split("\n")
+
+# Each worker receives a slice — no data copy
+chunks = [lines[i::num_workers] for i in range(num_workers)]
+```
+
+---
+
+## Python: `Strs` and 4-byte overhead
+
+When all chunks of a `Strs` collection reside in a single contiguous memory region under 4 GB, the overhead is just **4 bytes per chunk** (a 32-bit offset).
+
+```python
+lines = text.split(separator="\n")
+# 4 bytes per line, not a full Python object per line
+```
+
+Slicing a `Strs` object is copy-free:
+
+```python
+every_third = lines[::3]    # no data copy
+last_100    = lines[-100:]  # no data copy
+```
+
+---
+
+## Python: lazy iterators
+
+`split_iter` and `rsplit_iter` are lazily evaluated — they produce one substring at a time without materializing the full list.
+
+```python
+import stringzilla as sz
+
+x = text.split_iter(separator=" ")       # zero memory overhead
+x = text.rsplit_iter(separator=" ")
+x = text.split_byteset_iter(separator="\t\n\r ")
+```
+
+### Memory comparison
+
+The following profiling was done on `enwik9.txt` (1 GB, mean word length 7.73 bytes):
+
+```python
+import stringzilla as sz
+%load_ext memory_profiler
+
+text = open("enwik9.txt", "r").read()
+
+%memit text.split()                        # increment: 8670.12 MiB  (152 ms)
+%memit sz.split(text)                      # increment:  530.75 MiB   (25 ms)
+%memit sum(1 for _ in sz.split_iter(text)) # increment:    0.00 MiB
+```
+
+---
+
+## PyArrow zero-copy conversion
+
+`Str` and `Strs` objects expose their underlying memory addresses, so PyArrow can wrap them without copying.
+
+```python
+from pyarrow import foreign_buffer
+from stringzilla import Strs
+
+strs = Strs(["alpha", "beta", "gamma"])
+arrow = foreign_buffer(strs.address, strs.nbytes, strs)
+```
+
+Reverse conversion:
+
+```python
+import pyarrow as pa
+
+arr = pa.Array.from_buffers(
+    pa.large_string() if strs.offsets_are_large else pa.string(),
+    len(strs),
+    [None,
+     pa.foreign_buffer(strs.offsets_address, strs.offsets_nbytes, strs),
+     pa.foreign_buffer(strs.tape_address, strs.tape_nbytes, strs)],
+)
+```
+
+---
+
+## GPU unified memory
+
+When working with the CUDA backend, use unified memory allocators so the same buffer is accessible from both CPU and GPU without explicit copies.
+
+<CodeGroup>
+
+```c c
+#include <stringzillas/stringzillas.h>
+
+sz_u32_t *hashes = (sz_u32_t *)szs_unified_alloc(count * dims * sizeof(sz_u32_t));
+// ... run GPU kernel ...
+szs_unified_free(hashes);
+```
+
+```cpp cpp
+sz_memory_allocator_t unified_alloc;
+sz_memory_allocator_init_unified(&unified_alloc, NULL);
+```
+
+```rust rust
+use stringzilla::szs;
+
+let mut distances = szs::UnifiedVec::<u32>::from_elem(u32::MAX, count);
+// distances[i] is readable after GPU kernel completes
+```
+
+</CodeGroup>
+
+<Tip>
+Prefer allocating unified memory before constructing engine objects when using the GPU, so there is no implicit host-to-device copy at kernel launch time.
+</Tip>

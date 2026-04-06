@@ -1,0 +1,170 @@
+---
+title: "Substring Search"
+description: "Hardware-accelerated forward and reverse substring search, single-byte search, and character-set search reaching up to 10.6 GB/s on x86."
+---
+
+StringZilla's search functions operate on explicit-length strings — no null-terminator required — and return a pointer to the first (or last) match, or `NULL` if nothing is found. Convert to a byte offset with `ptr - haystack.start`.
+
+## C API
+
+```c
+#include <stringzilla/stringzilla.h>
+
+sz_string_view_t haystack = {your_text, your_text_length};
+sz_string_view_t needle   = {your_subtext, your_subtext_length};
+
+// Substring search — forward and reverse
+sz_cptr_t ptr  = sz_find (haystack.start, haystack.length, needle.start, needle.length);
+sz_cptr_t rptr = sz_rfind(haystack.start, haystack.length, needle.start, needle.length);
+sz_size_t pos  = ptr ? (sz_size_t)(ptr - haystack.start) : SZ_SIZE_MAX;
+
+// Single-byte search
+sz_cptr_t bptr  = sz_find_byte (haystack.start, haystack.length, "\n");
+sz_cptr_t rbptr = sz_rfind_byte(haystack.start, haystack.length, "\n");
+
+// Character-set (byteset) search
+sz_byteset_t set;
+sz_byteset_init(&set);
+sz_byteset_add(&set, ' ');
+sz_byteset_add(&set, '\t');
+sz_cptr_t wptr  = sz_find_byteset (haystack.start, haystack.length, &set);
+sz_cptr_t rwptr = sz_rfind_byteset(haystack.start, haystack.length, &set);
+```
+
+### Convenience helpers
+
+`sz_find_byte_from` and `sz_find_byte_not_from` are shortcuts that build a byteset from a string of characters:
+
+```c
+// Find first character that IS in the accept set
+sz_cptr_t match = sz_find_byte_from(
+    haystack.start, haystack.length,
+    " \t\n\r", 4);   // accept set as (ptr, length)
+
+// Find first character NOT in the accept set (like strspn → sz)
+sz_cptr_t mismatch = sz_find_byte_not_from(
+    haystack.start, haystack.length,
+    "0123456789", 10);
+```
+
+The reverse counterparts are `sz_rfind_byte_from` and `sz_rfind_byte_not_from`.
+
+### Backend-specific variants
+
+When dynamic dispatch is not desired you can call the ISA-specific overloads directly:
+
+```c
+sz_cptr_t p;
+p = sz_find_skylake (h, hlen, n, nlen);  // AVX-512 (Ice Lake+)
+p = sz_find_haswell (h, hlen, n, nlen);  // AVX2
+p = sz_find_westmere(h, hlen, n, nlen);  // SSE4.2
+p = sz_find_neon    (h, hlen, n, nlen);  // ARM NEON
+```
+
+## LibC mapping
+
+| LibC function | StringZilla equivalent |
+|---|---|
+| `strstr` / `memmem` | `sz_find` |
+| `memchr` / `strchr` | `sz_find_byte` |
+| `memrchr` | `sz_rfind_byte` |
+| `strcspn` | `sz_find_byteset` |
+| `strspn` | `sz_find_byte_not_from` |
+
+<Note>
+Unlike LibC, StringZilla does **not** require null-terminated strings and provides reverse-order counterparts for every function.
+</Note>
+
+## Language bindings
+
+<CodeGroup>
+
+```python Python
+import stringzilla as sz
+from stringzilla import Str
+
+text = Str("The quick brown fox")
+
+# Substring search
+offset = text.find("quick")          # int offset, or -1
+roffset = text.rfind("quick")        # last occurrence
+found = text.contains("quick")       # bool
+n = text.count("o", allowoverlap=False)
+
+# Character-set search
+first_ws  = text.find_first_of(" \t\n")
+last_ws   = text.find_last_of(" \t\n")
+first_nws = text.find_first_not_of(" \t\n")
+last_nws  = text.find_last_not_of(" \t\n")
+
+# Global functions on plain str / bytes
+pos = sz.find("haystack", "needle")
+```
+
+```rust Rust
+use stringzilla::StringZilla;
+
+let text = "The quick brown fox";
+
+// Via the StringZilla trait
+let pos  = text.sz_find("quick");   // Option<usize>
+let rpos = text.sz_rfind("quick");
+
+// Global helpers
+let pos2 = stringzilla::sz::find(text.as_bytes(), b"quick");
+let rpos2 = stringzilla::sz::rfind(text.as_bytes(), b"quick");
+```
+
+```javascript JavaScript
+import sz from 'stringzilla';
+
+const haystack = Buffer.from("The quick brown fox");
+const needle   = Buffer.from("quick");
+
+const pos   = sz.find(haystack, needle);       // BigInt offset
+const rpos  = sz.findLast(haystack, needle);   // BigInt offset
+const bpos  = sz.findByte(haystack, 0x20);     // first space (BigInt)
+const bfrom = sz.findByteFrom(haystack, Buffer.from(" \t\n")); // BigInt
+```
+
+```cpp C++
+#include <stringzilla/stringzilla.hpp>
+namespace sz = ashvardanian::stringzilla;
+
+sz::string_view hay = "The quick brown fox";
+
+auto pos  = hay.find("quick");          // like std::string_view
+auto rpos = hay.rfind("quick");
+auto fof  = hay.find_first_of(" \t");
+auto flof = hay.find_last_of(" \t");
+auto fnof = hay.find_first_not_of(" \t");
+```
+
+</CodeGroup>
+
+## Performance
+
+The table below compares throughput for finding a random ~5-byte English word:
+
+| Implementation | x86 | ARM |
+|---|---|---|
+| `strstr` (libc) | 7.4 GB/s | 2.0 GB/s |
+| `std::string::find` | 2.9 GB/s | 1.6 GB/s |
+| `str.find` (Python) | 1.1 GB/s | 0.6 GB/s |
+| **`sz_find`** | **10.6 GB/s** | **7.1 GB/s** |
+
+Reverse search (`sz_rfind`) delivers similar throughput — 10.8 GB/s on x86 — while `std::string::rfind` and Python's `str.rfind` top out at 0.5–0.9 GB/s.
+
+<Tip>
+For repeated searches of the same needle, consider pre-building a `sz_byteset_t` once and reusing it across calls.
+</Tip>
+
+## Algorithm internals
+
+`sz_find` dispatches to one of several backends depending on needle length:
+
+- **1–4 bytes**: hardware-agnostic SWAR (SIMD Within A Register) using 64-bit integer tricks — no SIMD intrinsics required.
+- **5–256 bytes**: Boyer-Moore-Horspool with a Raita heuristic (three probe positions chosen to maximise entropy).
+- **>256 bytes**: Prefixed Boyer-Moore-Horspool, splitting the needle into a 256-byte prefix that is skip-table-matched and a suffix that is verified with `sz_equal`.
+
+On SIMD-capable platforms the dispatcher forwards to `sz_find_westmere`, `sz_find_haswell`, or `sz_find_skylake`, each of which compares 16, 32, or 64 bytes per cycle at the probe positions before falling back to the serial path for short tails.

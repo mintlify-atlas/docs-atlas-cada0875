@@ -1,0 +1,135 @@
+---
+title: "Architecture"
+description: "StringZilla's two-layer design: the single-header C99 core and the parallel StringZillas extensions. Directory layout, header breakdown, portability guarantees, and dynamic dispatch."
+---
+
+StringZilla is organized into two layers with different dependency and portability profiles.
+
+## Two-layer design
+
+```
+Layer 1: StringZilla
+  └── Single-header C99 library
+      ├── No external dependencies
+      ├── C++11 wrapper
+      └── Bindings: Python, Rust, Go, Swift, JavaScript
+
+Layer 2: StringZillas
+  └── Parallel extensions (C++17 + CUDA 17)
+      ├── Fork Union — C++ thread-pool parallelism
+      ├── CUDA — Nvidia GPU kernels
+      └── ROCm — AMD GPU kernels (coming soon)
+```
+
+**Layer 1** (`include/stringzilla/`) is the embeddable core. It compiles with any C99 or C++11 compiler, has no OS or runtime dependencies (optionally avoiding even LibC), and runs on every platform StringZilla supports.
+
+**Layer 2** (`include/stringzillas/`) adds bulk-processing operations that require a C++17 compiler. CUDA kernels additionally require `nvcc`. Neither layer is required for the other's functionality.
+
+## Directory layout
+
+```
+stringzilla/
+├── include/
+│   ├── stringzilla/          # Layer 1: core C/C++ headers
+│   └── stringzillas/         # Layer 2: parallel C++/CUDA headers
+├── python/                   # CPython extension module
+├── rust/                     # Rust crate
+├── javascript/               # WebAssembly/Node bindings
+├── swift/                    # Swift package
+├── golang/                   # cGo bindings
+├── c/                        # Shared library sources (dynamic dispatch)
+├── cli/                      # SIMD-accelerated CLI tools
+└── scripts/                  # Benchmarks and tests
+```
+
+## Layer 1 header breakdown
+
+| Header | Contents |
+|--------|----------|
+| `types.h` | `sz_size_t`, `sz_bool_t`, `sz_ordering_t`, capability flags |
+| `compare.h` | `sz_equal`, `sz_order` — byte-level comparison |
+| `memory.h` | `sz_copy`, `sz_move`, `sz_fill` — memory operations |
+| `hash.h` | `sz_hash`, `sz_bytesum`, `sz_sha256_*` |
+| `find.h` | `sz_find`, `sz_rfind`, `sz_find_byteset` — substring search |
+| `sort.h` | `sz_sequence_argsort`, `sz_pgrams_sort` |
+| `utf8_case.h` | `sz_utf8_case_insensitive_find`, `sz_utf8_case_fold` |
+| `utf8_word.h` | `sz_rune_word_break_property`, TR29 word boundary detection |
+| `small_string.h` | `sz_string_t`, SSO implementation in C99 |
+| `stringzilla.h` | Umbrella header — includes all of the above |
+| `stringzilla.hpp` | C++11 umbrella header: `sz::string`, `sz::string_view` |
+
+## Layer 2 header breakdown
+
+| Header | Contents |
+|--------|----------|
+| `stringzillas.h` | Stable C ABI: `szs_device_scope_*`, `szs_levenshtein_*`, etc. |
+| `similarities.hpp` | C++ templates: `levenshtein_distances`, `needleman_wunsch_scores` |
+| `similarities.cuh` | CUDA C++ templates for GPU similarity scoring |
+| `fingerprints.hpp` | C++ templates for rolling MinHash fingerprints |
+| `fingerprints.cuh` | CUDA C++ templates for GPU fingerprinting |
+| `types.hpp` | `arrow_strings_tape`, `unified_alloc` |
+| `types.cuh` | CUDA-specific type utilities |
+
+## Portability guarantees
+
+StringZilla is tested and guaranteed to work across:
+
+- **Byte order**: little-endian and big-endian (IBM Z, MIPS, PowerPC)
+- **Word width**: 32-bit and 64-bit hardware
+- **Operating systems**: Linux, macOS, Windows, FreeBSD, bare-metal
+- **Compilers**: GCC 9+, Clang 9+, MSVC 2019+, ICX
+- **String encoding**: ASCII and UTF-8
+
+The SWAR baseline runs on any platform with 64-bit integers, making StringZilla useful even without SIMD.
+
+## Dynamic dispatch
+
+When compiled as a shared library with `SZ_DYNAMIC_DISPATCH=1`, StringZilla detects the CPU's instruction set at runtime and dispatches every operation to the best available backend:
+
+```c
+sz_find(text, length, pattern, 3);          // auto-dispatch at runtime
+sz_find_westmere(text, length, pattern, 3); // Intel Westmere SSE4.2
+sz_find_haswell(text, length, pattern, 3);  // Intel Haswell AVX2
+sz_find_skylake(text, length, pattern, 3);  // Intel Skylake AVX-512
+sz_find_neon(text, length, pattern, 3);     // Arm NEON
+sz_find_sve(text, length, pattern, 3);      // Arm SVE
+```
+
+This is how the Python extension module and `stringzilla.so` are built:
+
+```bash
+cmake -D STRINGZILLA_BUILD_SHARED=1 -B build_shared
+cmake --build build_shared
+```
+
+You can query the detected capabilities at runtime:
+
+```python
+python -c "import stringzilla; print(stringzilla.__capabilities__)"
+# ('serial', 'westmere', 'haswell', 'skylake', 'ice', 'neon', 'sve', 'sve2+aes')
+```
+
+## Python bindings
+
+The Python extension module is a direct **CPython C extension** with no intermediate binding generators (no SWIG, no PyBind11). This minimizes call overhead to near-native levels and keeps the dependency footprint small.
+
+```python
+python -c "import stringzilla as sz; print(sz.__capabilities__)"
+```
+
+## Fork Union: parallel CPU algorithms
+
+The StringZillas layer uses [Fork Union](https://github.com/ashvardanian/fork_union) as its thread pool for parallel CPU algorithms. Fork Union provides a lightweight, header-only C++ thread pool with minimal overhead.
+
+```cpp
+#include <stringzillas/similarities.hpp>
+#include <fork_union.hpp>
+
+fork_union::basic_pool_t pool;
+pool.try_spawn(std::thread::hardware_concurrency());
+
+// Pass the pool to any engine call
+auto status = engine(tape_a, tape_b, distances, pool);
+```
+
+Both Levenshtein distance and fingerprinting engines accept a pool for intra-request and inter-request parallelism.

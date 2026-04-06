@@ -1,0 +1,218 @@
+---
+title: "Hashing"
+description: "Non-cryptographic 64-bit hashing with AES acceleration, streaming SHA-256, and HMAC — up to 3× faster than hashlib on large files."
+---
+
+StringZilla provides two complementary hashing primitives:
+
+- **`sz_hash`** — fast, non-cryptographic, seed-bearing 64-bit hash. Passes the full SMHasher `--extra` test suite. Output is identical across all platforms and in both single-shot and streaming modes.
+- **SHA-256** — standard cryptographic checksum, hardware-accelerated on x86 (SHA-NI / AVX-512) and ARM (SHA2 extensions).
+
+## C API
+
+### One-shot hashing
+
+```c
+#include <stringzilla/stringzilla.h>
+
+// Non-cryptographic hash (seed = 42)
+sz_u64_t h = sz_hash(text, length, 42);
+
+// Byte-level checksum (sum of all byte values)
+sz_u64_t cs = sz_bytesum(text, length);
+```
+
+### Streaming (incremental) hash
+
+```c
+sz_hash_state_t state;
+sz_hash_state_init(&state, /* seed */ 42);
+
+sz_hash_state_update(&state, chunk1, chunk1_len);
+sz_hash_state_update(&state, chunk2, chunk2_len);
+
+sz_u64_t digest = sz_hash_state_digest(&state); // does not consume state
+```
+
+`sz_hash_state_t` holds 216 bytes of internal state: three 64-byte blocks (`aes`, `sum`, `ins`) plus a 16-byte key and an 8-byte length counter. Multiple calls to `sz_hash_state_update` are identical to one call on the concatenated data.
+
+### SHA-256
+
+```c
+sz_u8_t digest[32];
+sz_sha256_state_t sha_state;
+
+sz_sha256_state_init(&sha_state);
+sz_sha256_state_update(&sha_state, data, data_length);
+sz_sha256_state_digest(&sha_state, digest); // writes 32 bytes
+```
+
+## Language bindings
+
+<CodeGroup>
+
+```python Python
+import stringzilla as sz
+
+# One-shot non-cryptographic hash — stable 64-bit output across all platforms
+h = sz.hash(b"Hello, world!", seed=42)
+
+# Streaming hash
+hasher = sz.Hasher(seed=42)
+hasher.update(b"Hello, ").update(b"world!")
+streamed = hasher.digest()    # int
+hex_str  = hasher.hexdigest() # 16-char lowercase hex
+assert h == streamed
+
+# One-shot SHA-256
+digest_bytes = sz.sha256(b"Hello, world!")  # bytes, len == 32
+
+# Streaming SHA-256
+sha = sz.Sha256()
+sha.update(b"Hello, ").update(b"world!")
+digest_bytes = sha.digest()   # bytes
+digest_hex   = sha.hexdigest() # 64-char lowercase hex
+
+# HMAC-SHA-256
+mac = sz.hmac_sha256(key=b"secret", message=b"Hello, world!")
+```
+
+```rust Rust
+use stringzilla::{Hasher, BuildSzHasher, Sha256};
+use std::collections::HashMap;
+
+// One-shot hash
+let h = stringzilla::sz::hash(b"hello", 0);
+
+// Streaming hasher — implements std::hash::Hasher
+let mut hasher = Hasher::new(42);
+hasher.write(b"Hello, world!");
+
+// Use as HashMap key hasher
+let mut map: HashMap<&str, u32, BuildSzHasher> =
+    HashMap::with_hasher(BuildSzHasher::default());
+map.insert("key", 1);
+
+// SHA-256
+let digest = stringzilla::sz::sha256(b"Hello, world!");
+let mac = stringzilla::sz::hmac_sha256(b"secret", b"Hello, world!");
+```
+
+```javascript JavaScript
+import { sz } from "stringzilla";
+
+// One-shot hash returns a BigInt
+const h = sz.hash("Hello, world!"); // BigInt
+
+// Streaming hasher
+const hasher = new sz.Hasher();
+hasher.update("Hello, ");
+hasher.update("world!");
+const digest = hasher.digest(); // BigInt
+
+// SHA-256
+const sha256Bytes = sz.sha256("Hello, world!"); // Uint8Array (32 bytes)
+const sha256Hex   = sz.sha256("Hello, world!", { hex: true });
+
+const sha = new sz.Sha256();
+sha.update("Hello, ").update("world!");
+const bytes = sha.digest();
+```
+
+```swift Swift
+import StringZilla
+
+let text = "Hello, world!"
+
+// One-shot hash
+let h = text.hash(seed: 42)
+
+// Streaming hasher
+var hasher = StringZillaHasher(seed: 42)
+hasher.update(with: "Hello, ")
+hasher.update(with: "world!")
+
+// SHA-256
+let digest = text.sha256()  // Data (32 bytes)
+var sha = StringZillaSha256()
+sha.update(with: "Hello, ").update(with: "world!")
+```
+
+```go Go
+import "github.com/ashvardanian/stringzilla/golang/stringzilla"
+
+// One-shot hash
+h := sz.Hash([]byte("Hello, world!"), 42)
+
+// Streaming — implements hash.Hash64
+hasher := sz.NewHasher(42)
+hasher.Write([]byte("Hello, "))
+hasher.Write([]byte("world!"))
+sum := hasher.Sum64()
+
+// SHA-256 — implements hash.Hash
+sha := sz.NewSha256()
+sha.Write([]byte("Hello, world!"))
+digest := sha.Sum(nil)  // []byte (32 bytes)
+
+// Convenience one-shot
+digest2 := sz.HashSha256([]byte("Hello, world!"))
+```
+
+```cpp C++
+#include <stringzilla/stringzilla.hpp>
+#include <unordered_map>
+namespace sz = ashvardanian::stringzilla;
+
+// std::hash-compatible, usable with STL containers
+std::unordered_map<sz::string_view, int, sz::hash, sz::equal_to> map;
+map["key"] = 1;
+
+// Sorted containers
+std::map<sz::string_view, int, sz::less> sorted_map;
+```
+
+</CodeGroup>
+
+## Memory-mapped file hashing
+
+StringZilla integrates with memory-mapped files, letting you hash large files without staging them in RAM:
+
+```python
+from stringzilla import Sha256, File
+
+mapped = File("xlsum.csv")          # memory-mapped, no copy into RAM
+checksum = Sha256().update(mapped).hexdigest()
+```
+
+Compared to the standard `hashlib` approach:
+
+```python
+import hashlib
+
+with open("xlsum.csv", "rb") as f:
+    hasher = hashlib.sha256()
+    while chunk := f.read(4096):
+        hasher.update(chunk)
+    checksum = hasher.hexdigest()
+```
+
+Both produce the same digest. StringZilla avoids file I/O overhead and Python's abstraction layers:
+
+| Implementation | Time |
+|---|---|
+| `hashlib.sha256` (OpenSSL) | 12.6 s |
+| **StringZilla end-to-end** | **4.0 s** — 3× faster |
+
+## Algorithm design
+
+StringZilla's non-cryptographic hash uses AES round instructions (`VAESENC` / `VAESDEC`) combined with shuffle-and-add, similar in spirit to [aHash](https://github.com/tkaitchuck/aHash) and [GxHash](https://github.com/ogxd/gxhash):
+
+- State is seeded with 1024 bits of Pi constants XOR'd with the user seed.
+- Each 64-byte block updates both an AES pipeline and an additive accumulator (dispatched to different CPU ports, nearly free on modern hardware).
+- String length is mixed in at finalization, not at initialization, enabling incremental construction.
+- Output is identical across little-endian and big-endian architectures, across 32-bit and 64-bit platforms, and across the single-shot and streaming APIs.
+
+<Note>
+`sz_hash` is **not** cryptographically secure. Use `sz_sha256` when you need collision resistance.
+</Note>

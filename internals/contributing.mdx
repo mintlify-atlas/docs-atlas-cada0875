@@ -1,0 +1,242 @@
+---
+title: "Contributing"
+description: "How to set up the StringZilla development environment, build tests and benchmarks, run the test suite, and contribute new language bindings or algorithms."
+---
+
+Contributions to StringZilla are welcome. This page covers how to set up the development environment, build and run tests, and benchmark your changes.
+
+<Note>
+Before your first build, pull git submodules. This brings in `fork_union` and other optional dependencies needed for parallel backend tests.
+
+```bash
+git submodule update --init --recursive
+```
+</Note>
+
+## Project structure
+
+```
+stringzilla/
+├── include/stringzilla/       # Core C/C++ headers
+├── include/stringzillas/      # Parallel CPU/GPU headers
+├── c/                         # Shared library sources
+├── python/                    # Python bindings (CPython C extension)
+├── rust/                      # Rust crate
+├── javascript/                # WebAssembly/Node bindings
+├── swift/                     # Swift package
+├── golang/                    # cGo bindings
+├── scripts/                   # Benchmarks and test scripts
+└── cli/                       # SIMD-accelerated CLI tools
+```
+
+## Building C and C++
+
+<Tabs>
+  <Tab title="Linux">
+    Install dependencies:
+
+    ```bash
+    sudo apt-get update
+    sudo apt-get install build-essential cmake g++-12 gcc-12
+    sudo apt install libstdc++6-12-dbg
+    ```
+
+    Build the minimal test suite:
+
+    ```bash
+    cmake -D CMAKE_BUILD_TYPE=Release \
+          -D STRINGZILLA_BUILD_TEST=1 \
+          -B build_release
+    cmake --build build_release --config Release --target stringzilla_test_cpp20
+    build_release/stringzilla_test_cpp20
+    ```
+  </Tab>
+  <Tab title="macOS">
+    Use Homebrew Clang (Apple Clang lacks some SIMD intrinsics):
+
+    ```bash
+    brew install llvm
+    cmake -D CMAKE_BUILD_TYPE=Release \
+          -D STRINGZILLA_BUILD_TEST=1 \
+          -D CMAKE_C_COMPILER="$(brew --prefix llvm)/bin/clang" \
+          -D CMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++" \
+          -B build_release
+    cmake --build build_release --config Release
+    ```
+  </Tab>
+  <Tab title="Windows (MSVC)">
+    From a Developer Prompt:
+
+    ```bat
+    cmake -B build_release -G "Visual Studio 17 2022" -A x64 ^
+          -D STRINGZILLA_BUILD_TEST=1 -D CMAKE_BUILD_TYPE=Release
+    cmake --build build_release --config Release
+    build_release\Release\stringzilla_test_cpp20.exe
+    ```
+  </Tab>
+  <Tab title="Windows (MinGW)">
+    From MSYS2:
+
+    ```bash
+    pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake make
+    cmake -G "MinGW Makefiles" -B build_release \
+          -D STRINGZILLA_BUILD_TEST=1 -D CMAKE_BUILD_TYPE=Release
+    cmake --build build_release --config Release
+    ./build_release/stringzilla_test_cpp20.exe
+    ```
+  </Tab>
+</Tabs>
+
+## Running tests
+
+### C++ tests
+
+```bash
+cmake -D STRINGZILLA_BUILD_TEST=1 \
+      -D STRINGZILLA_USE_SANITIZERS=0 \
+      -D CMAKE_BUILD_TYPE=Debug \
+      -B build_debug
+cmake --build build_debug --config Debug -j
+
+build_debug/stringzilla_test_cpp20            # current hardware
+build_debug/stringzilla_test_cpp20_serial     # serial-only (no SIMD)
+```
+
+### Reproducible and stress tests
+
+```bash
+# Reproduce a specific failing seed
+SZ_TESTS_SEED=42 build_debug/stringzilla_test_cpp20
+
+# Quick smoke test (10% of iterations)
+SZ_TESTS_MULTIPLIER=0.1 build_debug/stringzilla_test_cpp20
+
+# Thorough CI stress test (10× iterations)
+SZ_TESTS_MULTIPLIER=10 build_debug/stringzilla_test_cpp20
+```
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SZ_TESTS_SEED` | Seed for the random number generator | Random |
+| `SZ_TESTS_MULTIPLIER` | Scales all baseline iteration counts | `1.0` |
+
+### Python tests
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -e . --force-reinstall
+
+uv pip install pytest pytest-repeat numpy pyarrow
+uv run --no-project python -m pytest scripts/test_stringzilla.py -v
+
+# With a fixed seed
+SZ_TESTS_SEED=42 pytest scripts/test_stringzilla.py -v
+```
+
+### Parallel C++ and CUDA tests
+
+```bash
+cmake -D CMAKE_BUILD_TYPE=Debug -D STRINGZILLA_BUILD_TEST=1 -B build_debug
+cmake --build build_debug --target stringzillas_test_cpp20
+cmake --build build_debug --target stringzillas_test_cu20
+
+# Debug CUDA
+cuda-gdb ./build_debug/stringzillas_test_cu20
+cuda-memcheck ./build_debug/stringzillas_test_cu20
+```
+
+## Building and running benchmarks
+
+```bash
+cmake -D STRINGZILLA_BUILD_BENCHMARK=1 -B build_release
+cmake --build build_release --config Release
+```
+
+This produces these targets in `build_release/`:
+
+| Target | Measures |
+|--------|----------|
+| `stringzilla_bench_find_cpp20` | Substring search (forward and reverse) |
+| `stringzilla_bench_token_cpp20` | Hashing, equality, character-level ops |
+| `stringzilla_bench_sequence_cpp20` | Sorting, partitioning, merging |
+| `stringzilla_bench_memory_cpp20` | Memory copies and fills |
+| `stringzilla_bench_container_cpp20` | STL containers with string keys |
+| `stringzillas_bench_similarities_cpp20` | Edit distances and alignment (CPU) |
+| `stringzillas_bench_similarities_cu20` | Edit distances and alignment (GPU) |
+| `stringzillas_bench_fingerprints_cpp20` | MinHash fingerprinting (CPU) |
+| `stringzillas_bench_fingerprints_cu20` | MinHash fingerprinting (GPU) |
+
+### Benchmarking datasets
+
+Download standard datasets to `./`:
+
+```bash
+wget -O enwik9.txt https://huggingface.co/datasets/ashvardanian/StringKilla/resolve/main/enwik9.txt?download=true
+wget -O leipzig1M.txt https://huggingface.co/datasets/ashvardanian/StringKilla/resolve/main/leipzig1M.txt?download=true
+wget -O utf8.txt https://huggingface.co/datasets/ashvardanian/StringKilla/resolve/main/utf8.txt?download=true
+```
+
+For bioinformatics benchmarks:
+
+```bash
+wget -O acgt_1k.txt https://huggingface.co/datasets/ashvardanian/StringKilla/resolve/main/acgt_1k.txt?download=true
+wget -O acgt_100k.txt https://huggingface.co/datasets/ashvardanian/StringKilla/resolve/main/acgt_100k.txt?download=true
+```
+
+Run a benchmark against a specific dataset:
+
+```bash
+STRINGWARS_DATASET="acgt_1k.txt" \
+STRINGWARS_FILTER=32768 \
+build_release/stringzillas_bench_similarities_cpp20
+```
+
+### Benchmarking specific hardware targets
+
+```bash
+cmake -D CMAKE_BUILD_TYPE=Release \
+      -D STRINGZILLA_BUILD_BENCHMARK=1 \
+      -D STRINGZILLA_TARGET_ARCH="haswell" \
+      -B build_haswell
+cmake --build build_haswell --config Release
+
+cmake -D CMAKE_BUILD_TYPE=Release \
+      -D STRINGZILLA_BUILD_BENCHMARK=1 \
+      -D STRINGZILLA_TARGET_ARCH="sapphirerapids" \
+      -B build_sapphirerapids
+cmake --build build_sapphirerapids --config Release
+```
+
+## Code style
+
+- Run `.clang-format` before submitting C/C++ changes.
+- Use **East const**: `char const *` not `const char *`.
+- Prefix private symbols with `_`.
+- Mark all library interfaces `noexcept` or `noexcept(false)`.
+- Document possible exceptions with `@throw` in Doxygen comments.
+- For Python code, run `ruff check` and `mypy` before submitting.
+
+```bash
+uv pip install ruff mypy bandit
+uv run --no-project ruff check scripts/test_stringzilla.py --fix
+uv run --no-project mypy scripts/test_stringzilla.py --ignore-missing-imports
+```
+
+## Good first issues
+
+Browse open issues tagged as good starting points:
+
+<Card title="Good first issues" icon="github" href="https://github.com/ashvardanian/StringZilla/issues">
+  Issues labeled as beginner-friendly on GitHub
+</Card>
+
+## Language binding contributions
+
+Contributions to any language binding are welcome. If you want to add support for a new language or extend an existing binding, open an issue to discuss the design first.
+
+Current binding maturity and coverage is tracked in the [README](https://github.com/ashvardanian/StringZilla#functionality).
+
+## License
+
+StringZilla is dual-licensed under **Apache 2.0** and the **3-clause BSD license**. You may use either at your preference.

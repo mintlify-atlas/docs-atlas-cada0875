@@ -1,80 +1,372 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quick Start"
+description: "Install StringZilla in your language of choice and run your first accelerated string operation in minutes."
 ---
 
-## Get started in three steps
+StringZilla ships native packages for Python, Rust, JavaScript, Go, Swift, and C/C++. Pick your language below and follow the three steps to get up and running.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Install StringZilla">
+    Install the package for your language. For Python you can also install optional parallel backends for multi-CPU or Nvidia GPU workloads.
 
-### Step 1: Set up your local environment
+    <CodeGroup>
+      ```bash Python
+      # Core serial library (Python 3.8+)
+      pip install stringzilla
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+      # Optional: parallel multi-CPU backend
+      pip install stringzillas-cpus
 
-### Step 2: Deploy your changes
+      # Optional: parallel Nvidia GPU backend (requires CUDA)
+      pip install stringzillas-cuda
+      ```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+      ```bash Rust
+      cargo add stringzilla
+      ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+      ```bash JavaScript
+      npm install stringzilla
+      ```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+      ```bash Go
+      go get github.com/ashvardanian/stringzilla/golang@latest
+      ```
 
-### Step 3: Go live
+      ```bash C / C++ (git submodule)
+      git submodule add https://github.com/ashvardanian/StringZilla.git external/stringzilla
+      git submodule update --init --recursive
+      ```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+      ```cmake C / C++ (CMake FetchContent)
+      FetchContent_Declare(
+          stringzilla
+          GIT_REPOSITORY https://github.com/ashvardanian/StringZilla.git
+          GIT_TAG main
+      )
+      FetchContent_MakeAvailable(stringzilla)
+      ```
 
-## Next steps
+      ```swift Swift (Package.swift)
+      dependencies: [
+          .package(url: "https://github.com/ashvardanian/stringzilla")
+      ]
+      ```
+    </CodeGroup>
 
-Now that you have your docs running, explore these key features:
+    <Note>
+      The C and C++ libraries are header-only. You can also install StringZilla as a shared library (`STRINGZILLA_BUILD_SHARED=1`) to enable dynamic dispatch — the library will detect the best SIMD backend at runtime without recompilation. The Go binding requires this shared library to be built and locatable at runtime.
+    </Note>
+  </Step>
 
-<CardGroup cols={2}>
+  <Step title="Run your first substring search">
+    Find the first (and last) occurrence of a substring in a string:
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+    <CodeGroup>
+      ```python Python
+      from stringzilla import Str
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+      text = Str("the quick brown fox jumps over the lazy dog")
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+      # Find the first occurrence — returns a byte offset
+      offset = text.find("fox")       # 16
+      found = "fox" in text           # True
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+      # Find the last occurrence
+      last = text.rfind("the")        # 31
 
-</CardGroup>
+      # Split into words (lazy — no allocations)
+      for word in text.split_iter(separator=" "):
+          print(word)
+      ```
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+      ```rust Rust
+      use stringzilla::StringZilla;
+
+      let text = "the quick brown fox jumps over the lazy dog";
+
+      // sz_find and sz_rfind as extension methods on &str, String, Cow<str>
+      let offset = text.sz_find("fox");        // Some(16)
+      let last   = text.sz_rfind("the");       // Some(31)
+
+      println!("{:?}", offset); // Some(16)
+      println!("{:?}", last);   // Some(31)
+      ```
+
+      ```javascript JavaScript
+      import sz from 'stringzilla';
+
+      const text   = Buffer.from("the quick brown fox jumps over the lazy dog");
+      const needle = Buffer.from("fox");
+
+      // Returns BigInt offsets
+      const first = sz.find(text, needle);      // 16n
+      const last  = sz.findLast(text, needle);  // 16n
+
+      console.log(Number(first)); // 16
+      ```
+
+      ```go Go
+      package main
+
+      import (
+          "fmt"
+          sz "github.com/ashvardanian/stringzilla/golang"
+      )
+
+      func main() {
+          s := "the quick brown fox jumps over the lazy dog"
+
+          fmt.Println(sz.Index(s, "fox"))      // 16
+          fmt.Println(sz.LastIndex(s, "the"))  // 31
+          fmt.Println(sz.Contains(s, "fox"))   // true
+      }
+      ```
+
+      ```swift Swift
+      import StringZilla
+
+      let s = "the quick brown fox jumps over the lazy dog"
+
+      if let range = s.findFirst(substring: "fox") {
+          print(s[range...]) // "fox jumps over the lazy dog"
+      }
+
+      if let range = s.findLast(substring: "the") {
+          print(s[range...]) // "the lazy dog"
+      }
+      ```
+
+      ```c C
+      #include <stringzilla/stringzilla.h>
+      #include <stdio.h>
+
+      int main(void) {
+          const char *text = "the quick brown fox jumps over the lazy dog";
+          sz_size_t   text_len = 43;
+          const char *needle = "fox";
+          sz_size_t   needle_len = 3;
+
+          sz_cptr_t ptr = sz_find(text, text_len, needle, needle_len);
+          if (ptr) {
+              sz_size_t offset = (sz_size_t)(ptr - text); // 16
+              printf("Found at offset %zu\n", offset);
+          }
+
+          sz_cptr_t rptr = sz_rfind(text, text_len, needle, needle_len);
+          if (rptr) {
+              sz_size_t roffset = (sz_size_t)(rptr - text); // 16
+              printf("Last found at offset %zu\n", roffset);
+          }
+          return 0;
+      }
+      ```
+
+      ```cpp C++
+      #include <stringzilla/stringzilla.hpp>
+      #include <iostream>
+
+      namespace sz = ashvardanian::stringzilla;
+
+      int main() {
+          sz::string_view text = "the quick brown fox jumps over the lazy dog";
+
+          auto pos  = text.find("fox");   // 16
+          auto rpos = text.rfind("the");  // 31
+
+          std::cout << pos  << "\n"; // 16
+          std::cout << rpos << "\n"; // 31
+
+          // Lazy split — no heap allocations
+          for (auto word : text.split(' '))
+              std::cout << word << "\n";
+
+          return 0;
+      }
+      ```
+    </CodeGroup>
+  </Step>
+
+  <Step title="Verify the installed version">
+    Check the version and the SIMD capabilities detected on your CPU:
+
+    <CodeGroup>
+      ```bash Python
+      # Print version
+      python -c "import stringzilla; print(stringzilla.__version__)"
+      # 4.6.0
+
+      # Print detected SIMD capabilities
+      python -c "import stringzilla; print(stringzilla.__capabilities__)"
+      # ('serial', 'westmere', 'haswell', 'skylake', 'ice', 'neon', 'sve', 'sve2+aes')
+
+      # Same for the parallel backend
+      python -c "import stringzillas; print(stringzillas.__version__)"
+      python -c "import stringzillas; print(stringzillas.__capabilities__)"
+      ```
+
+      ```bash Rust
+      cargo run --example version
+      ```
+
+      ```bash JavaScript
+      # CommonJS
+      node -p "require('stringzilla').default.capabilities"
+
+      # ESM
+      node -e "import('stringzilla').then(m => console.log(m.default.capabilities)).catch(console.error)"
+      ```
+    </CodeGroup>
+
+    <Tip>
+      On Python you can force a specific SIMD backend to compare performance or debug issues. Use `sz.reset_capabilities(('serial',))` to fall back to the 64-bit SWAR baseline, `sz.reset_capabilities(('haswell',))` for AVX2, or `sz.reset_capabilities(sz.__capabilities__)` to restore auto-dispatch.
+    </Tip>
+  </Step>
+</Steps>
+
+## Installation reference
+
+### Python — all install options
+
+```bash
+# Core library only (serial SWAR + SIMD on your CPU)
+pip install stringzilla
+
+# Multi-core CPU backend — adds szs.LevenshteinDistances, szs.Fingerprints, etc.
+pip install stringzillas-cpus
+
+# Nvidia GPU backend — requires CUDA toolkit
+pip install stringzillas-cuda
+```
+
+For Rust, add features in `Cargo.toml` to enable the parallel backends:
+
+```toml
+[dependencies]
+# Serial algorithms only
+stringzilla = ">=3"
+
+# Parallel multi-CPU backend
+stringzilla = { version = ">=3", features = ["cpus"] }
+
+# Parallel Nvidia GPU backend
+stringzilla = { version = ">=3", features = ["cuda"] }
+```
+
+### C / C++ — all install methods
+
+The library is header-only, so the simplest method is to copy a single file:
+
+<Tabs>
+  <Tab title="Header copy">
+    Copy `include/stringzilla/stringzilla.h` (C) or `include/stringzilla/stringzilla.hpp` (C++) into your project tree and include it directly — no build system changes needed.
+
+    ```c
+    #include "stringzilla/stringzilla.h"
+    ```
+  </Tab>
+  <Tab title="Git submodule">
+    ```bash
+    git submodule add https://github.com/ashvardanian/StringZilla.git external/stringzilla
+    git submodule update --init --recursive
+    ```
+
+    Then in your `CMakeLists.txt`:
+
+    ```cmake
+    add_subdirectory(external/stringzilla)
+    target_link_libraries(my_target PRIVATE stringzilla)
+    ```
+  </Tab>
+  <Tab title="CMake FetchContent">
+    ```cmake
+    include(FetchContent)
+    FetchContent_Declare(
+        stringzilla
+        GIT_REPOSITORY https://github.com/ashvardanian/StringZilla.git
+        GIT_TAG main
+    )
+    FetchContent_MakeAvailable(stringzilla)
+    target_link_libraries(my_target PRIVATE stringzilla)
+    ```
+  </Tab>
+  <Tab title="Shared library">
+    Build and install as a shared library to enable dynamic dispatch — the best available SIMD backend is selected at runtime:
+
+    ```bash
+    cmake -B build_shared \
+        -D STRINGZILLA_BUILD_SHARED=1 \
+        -D CMAKE_BUILD_TYPE=Release
+    cmake --build build_shared --config Release
+    sudo cmake --install build_shared
+    ```
+
+    This is the method required by the Go binding.
+  </Tab>
+</Tabs>
+
+### Go — shared library setup
+
+The Go binding calls into the compiled C library via cgo. Build and expose the shared library before running your Go program:
+
+```bash
+# Build the shared C library
+cmake -B build_shared -D STRINGZILLA_BUILD_SHARED=1 -D CMAKE_BUILD_TYPE=Release
+cmake --build build_shared --target stringzilla_shared --config Release
+
+# Make it discoverable at runtime (Linux)
+export LD_LIBRARY_PATH="$PWD/build_shared:$LD_LIBRARY_PATH"
+
+# macOS
+# export DYLD_LIBRARY_PATH="$PWD/build_shared:$DYLD_LIBRARY_PATH"
+
+# Then add the Go module
+go get github.com/ashvardanian/stringzilla/golang@latest
+```
+
+## Memory-mapped files (Python)
+
+One of the most useful features for large dataset processing is zero-copy memory mapping. The `File` class maps a file from persistent storage without loading it into RAM. Multiple Python processes can share the same mapping simultaneously.
+
+```python
+from stringzilla import Str, File
+
+# Memory-map a file — no RAM copy, shared across processes
+text = Str(File("dataset.txt"))
+
+# All normal Str operations work on the mapped content
+count = text.count("\n")                  # count lines
+lines = text.split(separator="\n")        # lazy Strs — 4 bytes overhead per line
+batch = lines.sample(seed=42)             # random sample
+sorted_lines = lines.sorted()             # sorted copy
+
+# Navigate with slices
+every_third  = lines[::3]                 # every third line
+last_hundred = lines[:-100:-1]            # last 100 lines in reverse
+```
+
+<Tip>
+  Processing [RedPajama](https://github.com/togethercomputer/RedPajama-Data) (20 billion annotated English documents) requires only 160 GB of RAM instead of terabytes when using `Str(File(...))`. The memory-mapped content can be reused between multiple Python processes without copies.
+</Tip>
+
+## Batch similarity scoring (Python)
+
+Once you've installed `stringzillas-cpus` or `stringzillas-cuda`, you can compute edit distances across large batches of string pairs:
+
+```python
+import stringzilla as sz
+import stringzillas as szs
+
+# Pick the device: CPU cores or GPU
+cpu_scope = szs.DeviceScope(cpu_cores=4)
+gpu_scope = szs.DeviceScope(gpu_device=0)  # requires stringzillas-cuda
+
+strings_a = sz.Strs(["kitten", "flaw"])
+strings_b = sz.Strs(["sitting", "lawn"])
+
+engine = szs.LevenshteinDistances(match=0, mismatch=1, open=1, extend=1)
+distances = engine(strings_a, strings_b, device=cpu_scope)
+
+print(int(distances[0]))  # 3  (kitten → sitting)
+print(int(distances[1]))  # 2  (flaw → lawn)
+```

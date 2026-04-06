@@ -1,0 +1,205 @@
+---
+title: "Go"
+description: "Use StringZilla in Go for fast SIMD-accelerated substring search, byte-set search, hashing, SHA-256, and Unicode case folding via CGo."
+---
+
+## Installation
+
+<Steps>
+  <Step title="Add the module">
+    ```bash
+    go get github.com/ashvardanian/stringzilla/golang@latest
+    ```
+  </Step>
+  <Step title="Build the shared C library">
+    The Go binding links against a precompiled shared library. Build it once from the repository root:
+
+    ```bash
+    cmake -B build_shared -D STRINGZILLA_BUILD_SHARED=1 -D CMAKE_BUILD_TYPE=Release
+    cmake --build build_shared --target stringzilla_shared --config Release
+    ```
+  </Step>
+  <Step title="Set the library path">
+    ```bash
+    export LD_LIBRARY_PATH="$PWD/build_shared:$LD_LIBRARY_PATH"
+    ```
+  </Step>
+</Steps>
+
+<Note>
+The Go binding requires Go 1.24 or newer. It uses `cgo noescape` and `nocallback` directives to minimize call overhead — without these, CGo latency makes single-string operations impractically slow.
+</Note>
+
+---
+
+## Import
+
+```go
+import sz "github.com/ashvardanian/stringzilla/golang"
+```
+
+---
+
+## Search
+
+```go
+package main
+
+import (
+    "fmt"
+    sz "github.com/ashvardanian/stringzilla/golang"
+)
+
+func main() {
+    s := "the quick brown fox jumps over the lazy dog"
+
+    // Substring search
+    fmt.Println(sz.Contains(s, "brown"))       // true
+    fmt.Println(sz.Index(s, "the"))            // 0
+    fmt.Println(sz.LastIndex(s, "the"))        // 35
+
+    // Single byte
+    fmt.Println(sz.IndexByte(s, 'o'))          // 12
+    fmt.Println(sz.LastIndexByte(s, 'o'))      // 41
+
+    // Byte-set search (ASCII/bytes semantics, not Unicode rune semantics)
+    fmt.Println(sz.IndexAny(s, "aeiou"))       // 2  (first vowel 'e')
+    fmt.Println(sz.LastIndexAny(s, "aeiou"))   // 43 (last vowel 'o')
+}
+```
+
+All index functions return `int64`, with `-1` indicating not found.
+
+---
+
+## Count
+
+```go
+// Non-overlapping
+fmt.Println(sz.Count("aaaaa", "aa", false))  // 2
+
+// Overlapping
+fmt.Println(sz.Count("aaaaa", "aa", true))   // 4
+
+// Empty needle — returns 1 + len(str)
+fmt.Println(sz.Count("abc", "", false))      // 4
+```
+
+---
+
+## Byte sum
+
+```go
+fmt.Println(sz.Bytesum("ABC"))   // 198 (65+66+67)
+fmt.Println(sz.Bytesum("ABCD"))  // 266
+```
+
+---
+
+## Unicode
+
+StringZilla covers 1M+ Unicode codepoints — far beyond ASCII-only case-folding:
+
+```go
+package main
+
+import (
+    "fmt"
+    sz "github.com/ashvardanian/stringzilla/golang"
+)
+
+func main() {
+    folded, _ := sz.Utf8CaseFold("Straße", true)
+    fmt.Println(folded)  // "strasse"
+
+    haystack := "Die Temperaturschwankungen im kosmischen Mikrowellenhintergrund sind ein Maß von etwa 20 µK.\n" +
+        "Typografisch sieht man auch: ein Maß von etwa 20 μK."
+    needle := "EIN MASS VON ETWA 20 μK"
+
+    start64, len64, _ := sz.Utf8CaseInsensitiveFind(haystack, needle, true)
+    start, end := int(start64), int(start64+len64)
+    fmt.Println(haystack[start:end])  // "ein Maß von etwa 20 µK"
+}
+```
+
+Pass `validate: true` to return `ErrInvalidUTF8` on malformed input. Pass `false` to skip validation for maximum throughput.
+
+For repeated searches with the same needle, pre-compile the metadata:
+
+```go
+compiled, _ := sz.NewUtf8CaseInsensitiveNeedle(needle, true)
+start64, len64, _ = compiled.FindIn(haystack, true)
+start, end = int(start64), int(start64+len64)
+fmt.Println(haystack[start:end])
+```
+
+<Warning>
+`Utf8CaseInsensitiveNeedle` is not safe for concurrent use. The internal metadata is computed lazily on first search and mutated in place.
+</Warning>
+
+---
+
+## Hashing
+
+`sz.Hasher` implements both `hash.Hash64` and `io.Writer`, so it integrates with Go's standard library:
+
+```go
+import (
+    "io"
+    "os"
+    sz "github.com/ashvardanian/stringzilla/golang"
+)
+
+// One-shot hashing with a seed
+one := sz.Hash("Hello, world!", 42)
+
+// Incremental (streaming) hasher
+hasher := sz.NewHasher(42)
+hasher.Write([]byte("Hello, "))
+hasher.Write([]byte("world!"))
+streamed := hasher.Digest()   // or hasher.Sum64()
+fmt.Println(one == streamed)  // true
+
+// Works with io.Copy and any io.Reader
+file, _ := os.Open("data.txt")
+hasher.Reset()
+io.Copy(hasher, file)
+fileHash := hasher.Sum64()
+```
+
+---
+
+## SHA-256
+
+`sz.Sha256` implements both `hash.Hash` and `io.Writer`:
+
+```go
+import (
+    "fmt"
+    "io"
+    "os"
+    sz "github.com/ashvardanian/stringzilla/golang"
+)
+
+// One-shot SHA-256
+digest := sz.HashSha256([]byte("Hello, world!"))
+fmt.Printf("%x\n", digest)  // 32-byte hash as hex
+
+// Incremental SHA-256
+hasher := sz.NewSha256()
+hasher.Write([]byte("Hello, "))
+hasher.Write([]byte("world!"))
+digestBytes := hasher.Digest()     // [32]byte
+digestHex   := hasher.Hexdigest()  // string (64 hex chars)
+
+// Works with io.Copy
+file, _ := os.Open("data.bin")
+hasher.Reset()
+io.Copy(hasher, file)
+fileDigest := hasher.Digest()
+
+// Standard hash.Hash interface
+sum       := hasher.Sum(nil)    // []byte (32 bytes appended)
+size      := hasher.Size()      // 32
+blockSize := hasher.BlockSize() // 64
+```

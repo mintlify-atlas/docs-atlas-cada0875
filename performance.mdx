@@ -1,0 +1,262 @@
+---
+title: "Performance"
+description: "Concrete benchmark numbers showing StringZilla's throughput against libc, STL, and Python across x86 (Sapphire Rapids) and Arm (Graviton3) platforms."
+---
+
+StringZilla delivers measurable gains across every string operation it covers. This page shows concrete throughput numbers from the project's benchmark suite, explains the SIMD backends that drive those gains, and describes how the library selects the best backend at runtime.
+
+<Note>
+  All benchmarks were conducted on a 1 GB English text corpus with an average word length of 6 characters. Code was compiled with GCC 12 using glibc v2.35. CPU benchmarks ran on AWS `c7g` (Arm Graviton3) and `r7iz` (Intel Sapphire Rapids). CUDA benchmarks used an Nvidia H100. Variance within x86 CPUs is higher than within Arm CPUs.
+</Note>
+
+## Benchmark results
+
+### Substring search (forward)
+
+Finding the first occurrence of a random ~5-byte word in 1 GB of English text:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `strstr` (libc) | **7.4 GB/s** | 2.0 GB/s |
+| `std::string::find` (C++) | 2.9 GB/s | 1.6 GB/s |
+| `str.find` (Python) | 1.1 GB/s | 0.6 GB/s |
+| `sz_find` (StringZilla) | **10.6 GB/s** | **7.1 GB/s** |
+
+StringZilla is **1.4× faster than libc's `strstr` on x86** and **3.6× faster on Arm**, where `strstr` tops out at one-third of the memory bandwidth due to missing SIMD coverage in glibc for Graviton3.
+
+### Substring search (reverse)
+
+Finding the **last** occurrence — libc provides no `strrstr`, and `std::string::rfind` is dramatically slower than its forward counterpart:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `strstr` (libc) — no reverse | — | — |
+| `std::string::rfind` (C++) | 0.5 GB/s | 0.4 GB/s |
+| `str.rfind` (Python) | 0.9 GB/s | 0.5 GB/s |
+| `sz_rfind` (StringZilla) | **10.8 GB/s** | **6.7 GB/s** |
+
+`sz_rfind` is **21× faster than `std::string::rfind`** on x86. The STL's reverse search is effectively un-vectorized in all major implementations.
+
+### Unicode case folding
+
+Folding the entire 1 GB corpus to lowercase, including multi-character expansions like `ß → ss`:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `str.casefold` (Python) | 0.4 GB/s | — |
+| `sz.utf8_case_fold` (StringZilla) | **1.3 GB/s** | — |
+
+**3.25× faster than Python's `casefold`** while covering the full Unicode 17.0 standard, including ligatures (`ﬃ → ffi`) and locale-independent folds (`µ → μ`).
+
+### Unicode case-insensitive search
+
+Searching for a substring without regard to case (full Unicode folding):
+
+| Implementation | x86 throughput |
+|:--------------|:-------------:|
+| `icu.StringSearch` | 0.02 GB/s |
+| `sz.utf8_case_insensitive_find` (StringZilla) | **3.0 GB/s** |
+
+StringZilla is **150× faster than ICU's StringSearch** for case-insensitive substring matching.
+
+### Character set search (line splitting)
+
+Splitting lines by `\n` or `\r` — finding the first character in a set of whitespace bytes:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `strcspn` (libc) | 5.42 GB/s | 2.19 GB/s |
+| `std::string::find_first_of` (C++) | 0.59 GB/s | 0.46 GB/s |
+| `re.finditer` (Python) | 0.06 GB/s | 0.02 GB/s |
+| `sz_find_byteset` (StringZilla) | **4.08 GB/s** | **3.22 GB/s** |
+
+### Random string generation
+
+Generating 20-byte random strings from a given alphabet:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `rand() % n` (C) | 18.0 MB/s | 9.4 MB/s |
+| `uniform_int_distribution` (C++) | 47.2 MB/s | 20.4 MB/s |
+| `''.join(random.choices(...))` (Python) | 13.3 MB/s | 5.9 MB/s |
+| `sz_fill_random` (StringZilla) | **56.2 MB/s** | **25.8 MB/s** |
+
+StringZilla uses a fast AES-CTR-128 pseudorandom generator requiring only a 64-bit nonce as state — far cheaper than the Mersenne Twister's large state.
+
+### Lookup table transforms
+
+Mapping every byte in a string through a 256-entry lookup table:
+
+| Implementation | x86 throughput | Arm throughput |
+|:--------------|:-------------:|:--------------:|
+| `std::transform` (C++) | 3.81 GB/s | 2.65 GB/s |
+| `str.translate` (Python) | 260 MB/s | 140 MB/s |
+| `sz_lookup` (StringZilla) | **21.2 GB/s** | **8.5 GB/s** |
+
+### Sorting — argsort of 8 million English words
+
+Producing the sorted-order permutation (index array) over a collection of strings, equivalent to `numpy.argsort`:
+
+| Implementation | x86 time | Arm time |
+|:--------------|:--------:|:--------:|
+| `qsort_r` (libc) | 3.55 s | 5.77 s |
+| `std::sort` (C++) | 2.79 s | 4.02 s |
+| `numpy.argsort` (Python) | 7.58 s | 13.00 s |
+| `sz_sequence_argsort` (StringZilla) | **1.91 s** | **2.37 s** |
+
+StringZilla is **31% faster than `std::sort`** on x86 and **41% faster on Arm**. It exports pointer-sized n-grams into a contiguous buffer to improve cache locality, then applies 3-way QuickSort on those n-grams.
+
+### Levenshtein edit distance — batch CPU and CUDA
+
+Computing pairwise Levenshtein distances between text lines averaging ~100 bytes, measured in **cell updates per second (CUPS)**:
+
+| Implementation | x86 CUPS | Arm CUPS | CUDA CUPS |
+|:--------------|:--------:|:--------:|:---------:|
+| NLTK (Python, C backend) | 1,615,306 | 1,349,980 | — |
+| CuDF (GPU Python) | — | — | 6,532,411,354 |
+| StringZilla `szs_levenshtein_distances` | **3,434,427,548** | **1,605,340,403** | **93,662,026,653** |
+
+StringZilla is **2,126× faster than NLTK on x86** for CPU batch computation and **14× faster than CuDF** on an H100 GPU.
+
+For proteins ~10,000 characters long (100 pairs):
+
+- JellyFish: 62.3 s
+- EditDistance: 32.9 s
+- **StringZilla: 0.8 s**
+
+### Needleman-Wunsch alignment — batch CPU and CUDA
+
+Alignment scores for proteins averaging ~1,000 amino acids:
+
+| Implementation | x86 CUPS | Arm CUPS | CUDA CUPS |
+|:--------------|:--------:|:--------:|:---------:|
+| BioPython | 575,981,513 | 436,350,732 | — |
+| StringZilla `szs_needleman_wunsch_scores` | **452,629,942** | **520,170,239** | **9,017,327,818** |
+
+For 100 pairs of proteins ~10,000 characters long:
+
+- BioPython: 25.8 s
+- **StringZilla: 7.8 s**
+
+### SHA-256 checksums
+
+Computing the SHA-256 checksum of a large CSV file using memory mapping vs. streaming reads:
+
+| Approach | Wall-clock time |
+|:--------|:--------------:|
+| `hashlib.sha256` (OpenSSL backend) | 12.6 s |
+| StringZilla `Sha256` + `File` memory map | **4.0 s** |
+
+**3× faster end-to-end**, not because StringZilla's SHA-256 kernels are faster than OpenSSL's hand-tuned assembly, but because memory mapping eliminates file I/O overhead and Python's abstraction layers entirely.
+
+## SIMD backends
+
+StringZilla uses CPU generation names rather than raw instruction set names for its backends, because a single CPU generation bundles a coherent set of capabilities. Backend selection happens at both compile time (header-only builds) and runtime (shared library / Python bindings).
+
+<CardGroup cols={2}>
+  <Card title="SWAR — 64-bit baseline" icon="microchip">
+    **SIMD Within A Register**. No SIMD instructions required. Packs 8 bytes into a 64-bit word and uses bitwise tricks to scan for patterns. Available on every 64-bit CPU. On platforms that permit misaligned loads (x86), this baseline already outruns both libc and the STL.
+  </Card>
+  <Card title="Westmere — SSE4.2" icon="microchip">
+    Intel Westmere (2010+) introduced `PCMPESTRI` — a string comparison instruction that can match a set of up to 16 characters against a 16-byte register in a single instruction. StringZilla uses this for character-set search (`sz_find_byteset`) and short-needle substring search.
+  </Card>
+  <Card title="Haswell — AVX2" icon="microchip">
+    Intel Haswell (2013+) brought 256-bit integer SIMD. StringZilla processes 32 bytes per cycle for search operations. This backend is widely available and provides a substantial speedup over SSE4.2 for throughput-limited operations on larger haystacks.
+  </Card>
+  <Card title="Skylake — AVX-512" icon="microchip">
+    Intel Skylake-SP (2017+) / Sapphire Rapids added 512-bit ZMMI registers and masked operations. StringZilla uses non-temporal stores to avoid cache pollution on very large strings and handles unaligned heads and tails to ensure all writes in large copies are cache-line aligned.
+  </Card>
+  <Card title="Arm NEON — 128-bit" icon="microchip">
+    Available on all 64-bit Arm CPUs (Cortex-A, Apple Silicon, Graviton). 128-bit SIMD. StringZilla uses NEON for substring search, character-set search, hashing (via AES instructions), and SHA-256 (via SHA2 extensions). The Graviton3 gains shown above are primarily driven by NEON coverage that glibc lacks.
+  </Card>
+  <Card title="Arm SVE / SVE2" icon="microchip">
+    Arm Scalable Vector Extension (Graviton3, Neoverse V1). Vector length is determined at runtime — 128 to 2048 bits. StringZilla uses SVE selectively for algorithms that benefit from it. `SZ_ENFORCE_SVE_OVER_NEON=1` forces SVE everywhere, though NEON remains faster for some workloads due to smaller register files in current hardware.
+  </Card>
+  <Card title="CUDA — Nvidia GPUs" icon="bolt">
+    StringZilla provides CUDA C++ 17 templates for batch operations. GPU specs (`warp_size`, shared memory, register count) are queried via `gpu_specs_fetch` to select the optimal algorithm. Best performance is achieved with thousands of inputs submitted at once to fully saturate H100-scale devices.
+  </Card>
+  <Card title="ROCm — AMD GPUs" icon="bolt">
+    AMD ROCm backend is planned. The architecture is in place; contributions are welcome.
+  </Card>
+</CardGroup>
+
+<Tip>
+  The x86 performance gains are larger on Sapphire Rapids (AVX-512) than on older Haswell machines. The Arm gains are consistently large across Graviton3, Apple M-series, and other NEON-capable CPUs because glibc's Arm implementations are comparatively underoptimized.
+</Tip>
+
+## Dynamic dispatch
+
+When StringZilla is compiled as a shared library (or installed via `pip install stringzilla`), it detects available CPU features at startup and routes every function call to the most capable backend. You never need to recompile for a target CPU — the right backend is selected automatically.
+
+```c
+// All three calls route to the same optimal backend at runtime
+sz_find(text, length, pattern, 3);          // auto-dispatch
+
+// You can also call backends explicitly for benchmarking
+sz_find_westmere(text, length, pattern, 3); // Intel Westmere+ SSE4.2
+sz_find_haswell(text, length, pattern, 3);  // Intel Haswell+ AVX2
+sz_find_skylake(text, length, pattern, 3);  // Intel Skylake+ AVX-512
+sz_find_neon(text, length, pattern, 3);     // Arm NEON 128-bit
+sz_find_sve(text, length, pattern, 3);      // Arm SVE variable-width
+```
+
+In Python, you can inspect and override the detected capabilities:
+
+```python
+import stringzilla as sz
+
+# Show what's available on this CPU
+print(sz.__capabilities__)
+# ('serial', 'westmere', 'haswell', 'skylake', 'ice', 'neon', 'sve', 'sve2+aes')
+
+print(sz.__capabilities_str__)
+# "haswell, skylake, ice, neon, sve, sve2+aes"
+
+# Force a specific backend
+sz.reset_capabilities(('serial',))          # SWAR only — useful for regression testing
+sz.reset_capabilities(('haswell',))         # AVX2 only
+sz.reset_capabilities(('neon',))            # NEON only
+sz.reset_capabilities(sz.__capabilities__)  # restore auto-dispatch
+```
+
+<Note>
+  When StringZilla is used as a header-only library (the default for C/C++ projects), the backend is selected at **compile time** based on the compiler's `-march` flags. Dynamic dispatch only applies when linking against `libstringzilla.so`. Pass `SZ_DYNAMIC_DISPATCH=1` to your build to pre-compile all backends into a single binary and dispatch at runtime, which is what the Python wheel does.
+</Note>
+
+## Compilation flags that affect performance
+
+You can control which backends are compiled in:
+
+| Flag | Effect |
+|:-----|:-------|
+| `SZ_USE_WESTMERE` | Enable/disable SSE4.2 backend |
+| `SZ_USE_HASWELL` | Enable/disable AVX2 backend |
+| `SZ_USE_SKYLAKE` | Enable/disable AVX-512 backend |
+| `SZ_USE_NEON` | Enable/disable Arm NEON backend |
+| `SZ_USE_SVE` / `SZ_USE_SVE2` | Enable/disable Arm SVE/SVE2 backends |
+| `SZ_USE_MISALIGNED_LOADS` | Enable word-sized loads for SWAR (default on x86, disabled on others) |
+| `SZ_DYNAMIC_DISPATCH` | Pre-compile all backends; dispatch at runtime |
+| `SZ_ENFORCE_SVE_OVER_NEON` | Force SVE even for operations where NEON is currently faster |
+
+Default values are inferred at compile time from compiler support. You can explicitly set any flag to `0` or `1` before including the header.
+
+## Running the benchmarks yourself
+
+StringZilla ships ready-to-run benchmarks for C, C++, Python, and more in the `./scripts` directory of the repository.
+
+```bash
+# Clone the repository
+git clone https://github.com/ashvardanian/StringZilla.git
+cd StringZilla
+
+# Build and run the C/C++ benchmarks
+cmake -B build -D CMAKE_BUILD_TYPE=Release -D STRINGZILLA_BUILD_BENCHMARK=1
+cmake --build build --config Release
+./build/stringzilla_bench_search
+
+# Python benchmarks
+pip install stringzilla
+python scripts/bench_search.py
+```
+
+For broader head-to-head comparisons against Rust and Python third-party libraries, see the [StringWars](https://github.com/ashvardanian/StringWars) repository. For hash function collision resistance and distribution analysis, see [HashEvals](https://github.com/ashvardanian/HashEvals).

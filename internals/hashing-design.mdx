@@ -1,0 +1,189 @@
+---
+title: "Hashing Design"
+description: "StringZilla's 64-bit non-cryptographic hash: AES-based mixing, platform stability, seeded randomization, and SHA-256 for cryptographic use cases."
+---
+
+StringZilla provides two hashing tiers: a fast non-cryptographic hash for everyday use, and SHA-256 for cases that require cryptographic guarantees.
+
+## Why not `std::hash`?
+
+`std::hash<std::string>` has two important limitations:
+
+1. **Implementation-defined output.** Different standard libraries produce different values for the same input.
+2. **Not stable across runs.** Many implementations randomize the seed per-process to defend against hash-flooding attacks.
+
+This makes `std::hash` unsuitable for persistent storage, cross-process communication, or reproducible experiments. StringZilla's `sz_hash` produces the same output for the same (input, seed) pair on every platform and every run.
+
+## `sz_hash`: fast 64-bit hash
+
+StringZilla implements a high-performance 64-bit hash inspired by AquaHash, aHash, and GxHash. It uses AES encryption rounds combined with shuffle-and-add operations.
+
+**Design properties:**
+- Stable output across platforms (little-endian and big-endian)
+- Seeded for randomization: `sz_hash(data, length, seed)`
+- Passes the SMHasher test suite including `--extra` flag
+- Hardware-accelerated via AES-NI / ARM Crypto extensions
+
+**Dual-state core algorithm:**
+
+- **AES state**: initialized with `seed XOR π constants`
+- **Sum state**: accumulates shuffled input with a fixed permutation
+
+For strings ≤64 bytes, a minimal 128-bit state processes data in 16-byte blocks. Longer strings use a 4× wider 512-bit state to saturate superscalar execution units.
+
+```
+function sz_hash(text, length, seed):
+    aes_state = seed XOR pi[0..1]
+    sum_state = seed XOR pi[8..9]
+
+    for each 16-byte block:
+        aes_state = AESENC(aes_state, block)
+        sum_state = SHUFFLE(sum_state, pattern) + block
+
+    # Finalization mixes in the length
+    mixed = AESENC(sum_state, aes_state)
+    result = AESENC(AESENC(mixed, seed + length), mixed)
+    return result[low 64 bits]
+```
+
+The length is mixed during finalization rather than initialization to support incremental (streaming) hashing where the final length is not known upfront.
+
+## Usage
+
+<CodeGroup>
+
+```c c
+#include <stringzilla/stringzilla.h>
+
+// One-shot hash with seed
+sz_u64_t hash = sz_hash(text, length, 42);
+
+// Incremental streaming hash
+sz_hash_state_t state;
+sz_hash_state_init(&state, 42);
+sz_hash_state_update(&state, text, 1);                     // first byte
+sz_hash_state_update(&state, text + 1, length - 1);        // remaining
+sz_u64_t result = sz_hash_state_digest(&state);
+```
+
+```cpp cpp
+#include <stringzilla/stringzilla.hpp>
+namespace sz = ashvardanian::stringzilla;
+
+sz::string_view text = "Hello, world!";
+sz_u64_t hash = text.hash(); // uses seed 0 by default
+
+// Compatible with std::unordered_map
+std::unordered_map<sz::string, int, sz::hash, sz::equal_to> map;
+```
+
+```python python
+import stringzilla as sz
+
+# One-shot — stable 64-bit output across all platforms
+one = sz.hash(b"Hello, world!", seed=42)
+
+# Incremental
+hasher = sz.Hasher(seed=42)
+hasher.update(b"Hello, ").update(b"world!")
+streamed = hasher.digest()       # same as one
+hex_digest = hasher.hexdigest()  # 16 hex characters
+assert one == streamed
+```
+
+```rust rust
+use stringzilla::sz;
+
+let mut hasher = sz::Hasher::new(42);
+hasher.write(b"Hello, ");
+hasher.write(b"world!");
+let streamed = hasher.finish();
+
+// Use with std::collections::HashMap
+use std::collections::HashMap;
+let mut map: HashMap<&str, i32, sz::BuildSzHasher> =
+    HashMap::with_hasher(sz::BuildSzHasher::with_seed(42));
+```
+
+</CodeGroup>
+
+## SHA-256: cryptographic checksums
+
+For file integrity checks, digital signatures, and HMAC, StringZilla exposes a hardware-accelerated SHA-256 implementation following FIPS 180-4.
+
+<CodeGroup>
+
+```python python
+import stringzilla as sz
+
+# One-shot
+digest_bytes = sz.sha256(b"Hello, world!")
+assert len(digest_bytes) == 32
+
+# Incremental
+hasher = sz.Sha256()
+hasher.update(b"Hello, ").update(b"world!")
+digest_hex = hasher.hexdigest()  # 64 lowercase hex chars
+
+# HMAC-SHA256
+mac = sz.hmac_sha256(key=b"secret", message=b"Hello, world!")
+```
+
+```c c
+sz_u8_t digest[32];
+sz_sha256_state_t state;
+sz_sha256_state_init(&state);
+sz_sha256_state_update(&state, text, length);
+sz_sha256_state_digest(&state, digest);
+```
+
+```rust rust
+use stringzilla::sz;
+
+let digest = sz::Sha256::hash(b"Hello, world!");
+assert_eq!(digest.len(), 32);
+
+let mac = sz::hmac_sha256(b"secret", b"Hello, world!");
+```
+
+</CodeGroup>
+
+## Memory-mapped SHA-256: 3× faster than hashlib
+
+StringZilla's SHA-256 avoids file I/O overhead by combining memory-mapped reads with hardware AES instructions, beating OpenSSL-backed hashlib:
+
+```python
+# Standard hashlib approach
+import hashlib
+with open("xlsum.csv", "rb") as f:
+    hasher = hashlib.sha256()
+    while chunk := f.read(4096):
+        hasher.update(chunk)
+    checksum = hasher.hexdigest()
+# Time: 12.6s
+
+# StringZilla with memory mapping
+from stringzilla import Sha256, File
+checksum = Sha256().update(File("xlsum.csv")).hexdigest()
+# Time: 4.0s  — 3× faster
+```
+
+Both produce identical output: `7278165ce01a4ac1e8806c97f32feae908036ca3d910f5177d2cf375e20aeae1`.
+
+## Comparison
+
+| | `std::hash` | `sz_hash` | SHA-256 |
+|--|------------|-----------|---------|
+| Output stability | No — varies by platform and run | **Yes** | **Yes** |
+| Seeded | Depends on implementation | **Yes** | Via HMAC |
+| Cryptographic | No | No | **Yes** |
+| Typical throughput | Variable | Very high | Moderate |
+| SIMD acceleration | Depends | AES-NI / ARM Crypto | AES-NI / ARM Crypto |
+
+<Tip>
+Use `sz_hash` for hash maps, deduplication, and sharding. Use `sz_sha256` only when a collision-resistant or tamper-evident digest is required.
+</Tip>
+
+## Further reading
+
+- [Stress-testing hash functions for avalanche behaviour, collision bias, and distribution](https://github.com/ashvardanian/HashEvals) — benchmarks comparing StringZilla's hash against other non-cryptographic alternatives.

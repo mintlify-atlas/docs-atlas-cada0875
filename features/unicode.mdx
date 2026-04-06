@@ -1,0 +1,179 @@
+---
+title: "Unicode"
+description: "Full Unicode 17 case folding covering 1M+ codepoints, including multi-character expansions, and case-insensitive UTF-8 search at 3.0 GB/s."
+---
+
+StringZilla implements Unicode Case Folding and Case-Insensitive UTF-8 Search for all bicameral scripts. Unlike libraries that only fold ASCII or basic Latin, StringZilla covers over **1 million codepoints** as defined by Unicode 17's `CaseFolding.txt`.
+
+## Character expansions
+
+Some characters expand to more than one codepoint when case-folded:
+
+| Input | Folded | Bytes in → out |
+|---|---|---|
+| `ß` (U+00DF) | `ss` | 2 → 2 |
+| `ẞ` (U+1E9E) | `ss` | 3 → 2 |
+| `ﬃ` (U+FB03) | `ffi` | 3 → 3 |
+| `ΐ` (U+0390) | `ΐ` (U+03B9 U+0308 U+0301) | 2 → 6 |
+
+<Warning>
+The destination buffer for `sz_utf8_case_fold` must be at least **3× the source length** to accommodate worst-case expansions. The maximum expansion ratio is 3:1.
+</Warning>
+
+## C API
+
+### Case folding
+
+```c
+#include <stringzilla/utf8_case.h>
+
+char const source[] = "Straße";   // German: "Street"
+char destination[64];             // must be at least 3× source length
+
+sz_size_t result_len = sz_utf8_case_fold(source, strlen(source), destination);
+// destination = "strasse", result_len = 7
+```
+
+### Case-insensitive search
+
+```c
+sz_utf8_case_insensitive_needle_metadata_t metadata = {};
+sz_size_t match_length;
+
+sz_cptr_t match = sz_utf8_case_insensitive_find(
+    haystack, haystack_len,
+    needle,   needle_len,
+    &metadata,      // reuse across queries with the same needle
+    &match_length); // bytes consumed in haystack for this match
+
+if (match) {
+    size_t offset = (size_t)(match - haystack);
+    // haystack[offset .. offset + match_length] is the matched region
+}
+```
+
+Pass the same `metadata` struct on subsequent calls with the same needle to skip re-computing probe positions.
+
+## Python API
+
+```python
+import stringzilla as sz
+
+# Case folding
+sz.utf8_case_fold("HELLO")     # b'hello'
+sz.utf8_case_fold("Straße")    # b'strasse'  — ß expands to "ss"
+sz.utf8_case_fold("eﬃcient")   # b'efficient' — ﬃ ligature expands to "ffi"
+
+# Case-insensitive find — returns byte offset
+sz.utf8_case_insensitive_find("Der große Hund", "GROSSE")  # 4
+sz.utf8_case_insensitive_find("Straße", "STRASSE")          # 0
+sz.utf8_case_insensitive_find("eﬃcient", "EFFICIENT")       # 0
+
+# Iterator over all matches
+haystack = "Straße STRASSE strasse"
+for match in sz.utf8_case_insensitive_find_iter(haystack, "strasse"):
+    print(match, match.offset_within(haystack))
+# Yields: 'Straße', 'STRASSE', 'strasse'
+
+# Overlapping matches
+list(sz.utf8_case_insensitive_find_iter("aaaa", "aa"))                       # 2 matches
+list(sz.utf8_case_insensitive_find_iter("aaaa", "aa", include_overlapping=True))  # 3 matches
+```
+
+## C++ API
+
+```cpp
+#include <stringzilla/stringzilla.hpp>
+namespace sz = ashvardanian::stringzilla;
+
+sz::string_view text = "Hello World";
+
+// Single search — returns (offset, length) pair
+auto [offset, length] = text.utf8_case_insensitive_find("HELLO");
+
+// Repeated searches with a pre-compiled pattern
+sz::utf8_case_insensitive_needle pattern("hello");
+for (auto const &haystack : haystacks) {
+    auto match = haystack.utf8_case_insensitive_find(pattern);
+    // match is a (sz_cptr_t, sz_size_t) pair
+}
+```
+
+## Language bindings
+
+<CodeGroup>
+
+```rust Rust
+use stringzilla::sz;
+
+let folded = sz::utf8_case_fold("Straße");
+let pos = sz::utf8_case_insensitive_find("Der große Hund", "GROSSE");
+
+// Pre-compiled needle for repeated searches
+let needle = sz::Utf8CaseInsensitiveNeedle::new("hello");
+let pos2 = needle.find_in("Hello World");
+```
+
+```javascript JavaScript
+import { sz } from "stringzilla";
+
+const folded = sz.utf8CaseFold("Straße");   // Uint8Array
+const pos = sz.utf8CaseInsensitiveFind("Der große Hund", "GROSSE"); // number
+
+// Pre-compiled needle
+const needle = new sz.Utf8CaseInsensitiveNeedle("hello");
+const pos2 = needle.findIn("Hello World");
+```
+
+```swift Swift
+import StringZilla
+
+let folded = "Straße".utf8CaseFoldedBytes()   // Data
+
+let range = "Hello World".utf8CaseInsensitiveFind(substring: "HELLO")
+
+// Pre-compiled needle
+let needle = Utf8CaseInsensitiveNeedle("hello")
+let match = needle.findIn("Hello World")
+```
+
+```go Go
+import sz "github.com/ashvardanian/stringzilla/golang/stringzilla"
+
+folded := sz.Utf8CaseFold([]byte("Straße"))
+
+pos, matchLen := sz.Utf8CaseInsensitiveFind(
+    []byte("Der große Hund"),
+    []byte("GROSSE"))
+
+// Pre-compiled needle
+needle := sz.NewUtf8CaseInsensitiveNeedle([]byte("hello"))
+pos2, matchLen2 := needle.FindIn([]byte("Hello World"))
+```
+
+</CodeGroup>
+
+## TR-29 word boundary detection
+
+`sz_find_delimiter_utf8` locates the first UTF-8 whitespace or punctuation character following Unicode UAX #29 word segmentation rules, covering ~30 ASCII characters, ~130 two-byte sequences, and ~8 400 three- and four-byte sequences.
+
+```c
+sz_size_t matched_length;
+sz_cptr_t delim = sz_find_delimiter_utf8(text, length, &matched_length);
+// matched_length is the byte width of the delimiter rune (1-4 bytes)
+```
+
+<Note>
+TR-29 word boundary detection is available in C and C++ only and is under active development. The API may change in subsequent releases.
+</Note>
+
+## Performance
+
+Case-insensitive substring search, compared to the ICU library's `StringSearch`:
+
+| Implementation | x86 |
+|---|---|
+| `icu.StringSearch` | 0.02 GB/s |
+| **`utf8_case_insensitive_find`** | **3.0 GB/s** — 150× faster |
+
+The speedup comes from locating the longest **expansion-free** slice of the needle and running `sz_find` against it as a fast-path probe, then verifying matches with full case folding only at candidate positions. Most common languages (English, Cyrillic, Greek, etc.) have large contiguous expansion-free sections, keeping the fast path active the vast majority of the time.

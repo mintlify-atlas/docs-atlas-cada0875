@@ -1,0 +1,247 @@
+---
+title: "CUDA & GPU Acceleration"
+description: "Accelerate batch string operations on Nvidia GPUs using the StringZillas CUDA backend. Covers installation, device scoping, unified memory, and load balancing guidance."
+---
+
+StringZilla provides two GPU backends:
+
+- **CUDA** (Nvidia) — production-ready, available now
+- **ROCm** (AMD) — coming soon
+
+GPU acceleration is part of the **StringZillas** layer, which adds parallel CPU and GPU algorithms on top of the single-header StringZilla core.
+
+<Note>
+GPU kernels in StringZillas can be 27× faster than CPU kernels for Levenshtein distance on H100 hardware (93.6B CUPS vs 3.4B CUPS).
+</Note>
+
+## Installation
+
+<Tabs>
+  <Tab title="Python">
+    ```bash
+    pip install stringzillas-cuda   # Nvidia GPU backend
+    pip install stringzillas-cpus   # parallel CPU backend
+    ```
+
+    Verify the install and check capabilities:
+
+    ```bash
+    python -c "import stringzillas; print(stringzillas.__version__)"
+    python -c "import stringzillas; print(stringzillas.__capabilities__)"
+    ```
+  </Tab>
+  <Tab title="Rust">
+    Add the `cuda` feature to your `Cargo.toml`:
+
+    ```toml
+    [dependencies]
+    stringzilla = { version = ">=3", features = ["cuda"] }
+    ```
+  </Tab>
+  <Tab title="C / C++">
+    Include the CUDA headers (requires a CUDA-capable compiler):
+
+    ```cpp
+    #include <stringzillas/similarities.cuh>
+    #include <stringzillas/fingerprints.cuh>
+    ```
+
+    Build with CMake:
+
+    ```bash
+    cmake -D CMAKE_BUILD_TYPE=Release \
+          -D STRINGZILLA_BUILD_TEST=1 \
+          -B build_release
+    cmake --build build_release --target stringzillas_test_cu20
+    ```
+  </Tab>
+</Tabs>
+
+## Selecting a device
+
+Use `DeviceScope` to target a specific GPU or a set of CPU cores. The scope is passed to every engine call.
+
+<CodeGroup>
+
+```python python
+import stringzillas as szs
+
+cpu_scope = szs.DeviceScope(cpu_cores=4)  # force CPU-only
+gpu_scope = szs.DeviceScope(gpu_device=0) # pick GPU 0
+```
+
+```rust rust
+use stringzilla::szs;
+
+let cpu_scope = szs::DeviceScope::cpu_cores(4).unwrap();
+let gpu_scope = szs::DeviceScope::gpu_device(0).unwrap();
+```
+
+```c c
+#include <stringzillas/stringzillas.h>
+
+szs_device_scope_t device = NULL;
+szs_device_scope_init_gpu_device(0, &device, NULL);
+// ... use device ...
+szs_device_scope_free(device);
+```
+
+</CodeGroup>
+
+## Ahead-of-time memory transfer
+
+For best throughput, transfer string data to the GPU before submitting work. Both Python and Rust expose helpers for this.
+
+<CodeGroup>
+
+```python python
+import stringzilla as sz
+import stringzillas as szs
+
+strings_a = sz.Strs(["kitten", "flaw"])
+strings_b = sz.Strs(["sitting", "lawn"])
+
+strings_a = szs.to_device(strings_a)  # optional ahead-of-time transfer
+strings_b = szs.to_device(strings_b)
+```
+
+```rust rust
+use stringzilla::{szs, StringTape};
+
+let tape_a = StringTape::from_strings(&["kitten", "flaw"]);
+let tape_b = StringTape::from_strings(&["sitting", "lawn"]);
+
+// UnifiedVec lives in unified memory — accessible from both CPU and GPU
+let mut distances = szs::UnifiedVec::<u32>::from_elem(u32::MAX, tape_a.len());
+```
+
+</CodeGroup>
+
+## Unified memory
+
+When mixing CPU and GPU code, use unified memory allocators so the same buffer is visible on both sides.
+
+<CodeGroup>
+
+```c c
+#include <stringzillas/stringzillas.h>
+
+sz_u32_t *min_hashes = (sz_u32_t *)szs_unified_alloc(count * dims * sizeof(sz_u32_t));
+sz_u32_t *min_counts = (sz_u32_t *)szs_unified_alloc(count * dims * sizeof(sz_u32_t));
+
+// ... compute ...
+
+szs_unified_free(min_hashes);
+szs_unified_free(min_counts);
+```
+
+```cpp cpp
+#include <stringzillas/stringzillas.h>
+
+sz_memory_allocator_t unified_alloc;
+sz_memory_allocator_init_unified(&unified_alloc, NULL);
+```
+
+```rust rust
+use stringzilla::szs;
+
+let mut hashes = szs::UnifiedVec::<u32>::from_elem(0, count * ndim);
+let mut counts = szs::UnifiedVec::<u32>::from_elem(0, count * ndim);
+```
+
+</CodeGroup>
+
+## Computing Levenshtein distances on GPU
+
+<CodeGroup>
+
+```python python
+import stringzilla as sz
+import stringzillas as szs
+
+gpu_scope = szs.DeviceScope(gpu_device=0)
+strings_a = szs.to_device(sz.Strs(["kitten", "flaw"]))
+strings_b = szs.to_device(sz.Strs(["sitting", "lawn"]))
+
+engine = szs.LevenshteinDistances(match=0, mismatch=1, open=1, extend=1)
+distances = engine(strings_a, strings_b, device=gpu_scope)
+```
+
+```rust rust
+use stringzilla::{szs, StringTape};
+
+let gpu_scope = szs::DeviceScope::gpu_device(0).unwrap();
+let tape_a = StringTape::from_strings(&["kitten", "flaw"]);
+let tape_b = StringTape::from_strings(&["sitting", "lawn"]);
+
+let mut distances = szs::UnifiedVec::<u32>::from_elem(u32::MAX, tape_a.len());
+let engine = szs::LevenshteinDistances::new(&gpu_scope, 0, 1, 1, 1).unwrap();
+engine.compute_into(&gpu_scope, &tape_a, &tape_b, &mut distances).unwrap();
+```
+
+```c c
+#include <stringzillas/stringzillas.h>
+
+szs_device_scope_t device = NULL;
+szs_device_scope_init_gpu_device(0, &device, NULL);
+
+szs_levenshtein_distances_t engine = NULL;
+szs_levenshtein_distances_init(0, 1, 1, 1, NULL, sz_cap_serial_k, &engine, NULL);
+
+sz_sequence_u32tape_t strings_a = {data_a, offsets_a, count};
+sz_sequence_u32tape_t strings_b = {data_b, offsets_b, count};
+
+sz_size_t distances[count];
+szs_levenshtein_distances_u32tape(engine, device, &strings_a, &strings_b,
+                                   distances, sizeof(distances[0]), NULL);
+
+szs_levenshtein_distances_free(engine);
+szs_device_scope_free(device);
+```
+
+</CodeGroup>
+
+## CUDA C++ templates
+
+For maximum control, include the raw CUDA C++ template headers and compose your own kernels.
+
+```cpp
+#include <stringzillas/similarities.cuh>
+#include <stringzillas/fingerprints.cuh>
+#include <stringzilla/types.hpp>
+
+namespace szs = ashvardanian::stringzillas;
+
+// Query GPU hardware properties before dispatching
+gpu_specs_t specs;
+gpu_specs_fetch(&specs);
+// specs.warp_size, specs.shared_memory_per_block, ...
+```
+
+The `cuda_status_t` type extends the standard `status_t` with GPU-specific error information. It is implicitly convertible to `status_t` so you can use it anywhere a `status_t` is expected.
+
+## GPU specs and error types
+
+| Type | Purpose |
+|------|---------|
+| `gpu_specs_t` | Holds warp size, shared memory per block, register count |
+| `gpu_specs_fetch` | Populates a `gpu_specs_t` for the current device |
+| `cuda_status_t` | Extends `status_t` with CUDA-specific error info |
+
+## Load balancing guidance
+
+The CUDA backend can handle both many small strings and a small number of large strings. On large GPUs like the H100, submit thousands of string pairs at once for best utilization.
+
+<Tip>
+Batch at least a few thousand pairs per kernel launch on H100-scale hardware. Smaller batches leave GPU threads idle.
+</Tip>
+
+## Performance reference
+
+| Operation | CPU (x86) | CPU (ARM) | CUDA (H100) |
+|-----------|-----------|-----------|-------------|
+| Levenshtein distance | 3.4B CUPS | 1.6B CUPS | **93.6B CUPS** |
+| Needleman-Wunsch | 0.45B CUPS | 0.52B CUPS | **9.0B CUPS** |
+
+> Benchmarks performed on AWS `r7iz` (Intel Sapphire Rapids), `c7g` (Graviton3), and Nvidia H100 GPU.
+> CUPS = character-update-per-second, i.e. cell evaluations in the DP matrix per second.

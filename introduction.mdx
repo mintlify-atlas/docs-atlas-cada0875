@@ -1,0 +1,129 @@
+---
+title: "Introduction"
+description: "StringZilla delivers up to 10x faster CPU throughput and 100x faster GPU kernels for string operations across C, C++, Python, Rust, JavaScript, Swift, and Go."
+---
+
+Strings are the first fundamental data type every programming language implements in software rather than hardware, so dedicated CPU instructions are rare — and the few that exist are hardly ideal. Most languages lean on the C standard library (libc) for their string operations, which ships its hottest code in hand-tuned assembly and does exploit SIMD — but it isn't perfect.
+
+**Three core problems motivate StringZilla:**
+
+1. Even on ubiquitous hardware — over a billion 64-bit ARM CPUs — routines such as `strstr` and `memmem` top out at roughly one-third of available throughput.
+2. SIMD coverage is uneven: fast forward scans don't guarantee speedy reverse searches, and hashing and case-mapping are not even part of the standard.
+3. Many higher-level languages can't rely on libc at all because their strings aren't NUL-terminated — or may even contain embedded zeroes.
+
+StringZilla solves this with predictable, high performance on every modern platform, OS, and programming language.
+
+<Note>
+  StringZilla v4.6.0 is available for C, C++, Python, Rust, JavaScript, Swift, and Go. It delivers up to **10x higher CPU throughput** and can be **100x faster than existing GPU kernels** for batch operations.
+</Note>
+
+## What StringZilla is
+
+StringZilla is a high-performance string library that uses [SIMD](https://en.wikipedia.org/wiki/Single_instruction,_multiple_data) (Single Instruction, Multiple Data) and [SWAR](https://en.wikipedia.org/wiki/SWAR) (SIMD Within A Register) to accelerate binary and UTF-8 string operations on modern CPUs and GPUs.
+
+It accelerates:
+- **Exact and fuzzy string matching** — substring search forward and backward, character-set search
+- **Hashing** — stable 64-bit non-cryptographic hashes and SHA-256 cryptographic checksums
+- **Edit distance computations** — Levenshtein, Needleman-Wunsch, Smith-Waterman with CUDA parallelism
+- **Sorting** — argsort over large string collections faster than `qsort`, `std::sort`, or NumPy
+- **Random string generation** — using AES-CTR-128 primitives, faster than `rand()` or Mersenne Twister
+- **Unicode case folding** — over 1M+ codepoints including multi-character expansions like `ß → ss`
+- **Lazy iterators** — allocation-free split, rsplit, and find ranges over large corpora
+
+## Two-layer architecture
+
+StringZilla is split into two layers designed to be extremely portable across little-endian and big-endian architectures, 32-bit and 64-bit hardware, all operating systems and compilers, and both ASCII and UTF-8 encoded inputs.
+
+<CardGroup cols={2}>
+  <Card title="StringZilla" icon="bolt">
+    A single-header C 99 library (`stringzilla.h`) and C++ 11 wrapper (`stringzilla.hpp`). Covers search, hashing, sorting, random generation, small string optimization, and Unicode case folding. No dependencies. Easily embedded by copying a single header file.
+  </Card>
+  <Card title="StringZillas" icon="server">
+    Parallel CPU/GPU backends (`stringzillas.h` / `stringzillas.cuh`) for large-batch operations. Built on top of StringZilla with Fork Union thread pools for multi-core CPU and CUDA kernels for Nvidia GPUs. Covers similarity scoring (Levenshtein, Needleman-Wunsch, Smith-Waterman) and rolling MinHash fingerprints.
+  </Card>
+</CardGroup>
+
+<Tip>
+  Having a second C++/CUDA layer greatly simplifies the implementation of similarity scoring and fingerprinting functions, which would otherwise require too much error-prone boilerplate code in pure C. Use `stringzilla` for single-string operations and `stringzillas` for batch workloads across millions of pairs.
+</Tip>
+
+## Who StringZilla is for
+
+<CardGroup cols={2}>
+  <Card title="Data engineers" icon="database">
+    Parsing large datasets like [CommonCrawl](https://commoncrawl.org/), [RedPajama](https://github.com/togethercomputer/RedPajama-Data), or [LAION-5B](https://laion.ai/blog/laion-5b/). Memory-map a 1 TB corpus, spawn child processes, and split jobs between them with near-zero RAM overhead.
+  </Card>
+  <Card title="Bioinformaticians" icon="dna">
+    Edit distances for DNA, RNA, and protein sequences. Levenshtein, Needleman-Wunsch, and Smith-Waterman with support for custom 256×256 substitution matrices (BLOSUM62, PAM). CUDA-accelerated batch scoring across millions of pairs.
+  </Card>
+  <Card title="DBMS developers" icon="table">
+    Accelerating `LIKE`, `ORDER BY`, and `GROUP BY` operations. `sz_sequence_argsort` sorts 8M English words faster than `std::sort` and `qsort_r`. Character-set search replaces slow regex for common patterns like whitespace splits.
+  </Card>
+  <Card title="Software engineers" icon="code">
+    Drop-in optimization for any string-heavy code. Replace `strstr` with `sz_find`, `std::string` with `sz::string`, or Python `str` with `Str`. The API is designed to be familiar with zero migration cost.
+  </Card>
+</CardGroup>
+
+<CardGroup cols={2}>
+  <Card title="Hardware designers" icon="microchip">
+    Needing a SWAR baseline for string-processing functionality. Even the 64-bit SWAR backend outruns both libc and the STL on CPUs that permit misaligned loads, without any SIMD at all.
+  </Card>
+  <Card title="Students & researchers" icon="graduation-cap">
+    Studying SIMD/SWAR applications to non-data-parallel operations. StringZilla ships ready-to-run benchmarks for C, C++, Python, and more in `./scripts`. Browse the [StringWars](https://github.com/ashvardanian/StringWars) repository for broader comparisons.
+  </Card>
+</CardGroup>
+
+## Functionality matrix
+
+Not all features are available across all bindings. The table below shows what is implemented (✅), under consideration (⚪), or not intended (❌) for each language.
+
+| Feature | Maturity | C | C++ | Python | Rust | JS | Swift | Go |
+|:--------|:--------:|:-:|:---:|:------:|:----:|:--:|:-----:|:--:|
+| Substring Search | 🌳 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Character Set Search | 🌳 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Sorting & Sequence Operations | 🌳 | ✅ | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ |
+| Lazy Ranges, Compressed Arrays | 🌳 | ❌ | ✅ | ✅ | ✅ | ❌ | ⚪ | ⚪ |
+| One-Shot & Streaming Hashes | 🌳 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Cryptographic Hashes (SHA-256) | 🌳 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Small String Class (SSO) | 🧐 | ✅ | ✅ | ❌ | ⚪ | ❌ | ❌ | ❌ |
+| Random String Generation | 🌳 | ✅ | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ |
+| Unicode Case Folding | 🧐 | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ | ⚪ |
+| Case-Insensitive UTF-8 Search | 🚧 | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ | ⚪ |
+| TR29 Word Boundary Detection | 🚧 | ✅ | ✅ | ⚪ | ⚪ | ⚪ | ⚪ | ⚪ |
+| Parallel Similarity Scoring | 🌳 | ✅ | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ |
+| Parallel Rolling Fingerprints | 🌳 | ✅ | ✅ | ✅ | ✅ | ⚪ | ⚪ | ⚪ |
+
+> 🌳 production-ready · 🧐 beta · 🚧 active development, may break between releases
+
+## Language-by-language overview
+
+<CardGroup cols={2}>
+  <Card title="C (C 99+)" icon="c" href="/languages/c-cpp">
+    Upgrade LibC's `<string.h>` to `<stringzilla/stringzilla.h>`. All functions are prefixed `sz_`. Stable ABI, no null-terminator requirement, every function has a reverse-order counterpart (`sz_find` / `sz_rfind`). Hardware-specific variants available: `sz_find_skylake`, `sz_find_neon`.
+  </Card>
+  <Card title="C++ (C++ 11+)" icon="code" href="/languages/c-cpp">
+    Upgrade STL's `<string>` to `<stringzilla/stringzilla.hpp>`. Drop-in `sz::string` and `sz::string_view` with Small String Optimization holding 22 chars on stack. Lazy ranges, `sz::concatenate`, Python-like `partition`, `lstrip`, `rstrip`, `split`, `count`.
+  </Card>
+  <Card title="Python (3.8+)" icon="python" href="/languages/python">
+    `pip install stringzilla` for the `Str`, `Strs`, and `File` classes. `Str` is a hybrid of `str`, `bytes`, `bytearray`, and `memoryview` — zero-copy views over byte arrays and memory-mapped files. `pip install stringzillas-cpus` or `stringzillas-cuda` for batch similarity scoring.
+  </Card>
+  <Card title="Rust" icon="rust" href="/languages/rust">
+    `cargo add stringzilla` for the `StringZilla` extension trait on `String`, `&str`, and `Cow<str>`. `sz::find`, `sz::rfind`, `sz::Hasher`, `sz::Sha256`. The `szs` module provides batch `LevenshteinDistances`, `NeedlemanWunschScores`, and `Fingerprints`.
+  </Card>
+  <Card title="JavaScript (Node.js)" icon="js" href="/languages/javascript">
+    `npm install stringzilla` for zero-copy `Buffer` APIs. `sz.find`, `sz.findLast`, `sz.findByteFrom`, `sz.count`, `sz.hash`, `sz.sha256`, `sz.utf8CaseFold`. All offset results are `BigInt` for correct 64-bit handling.
+  </Card>
+  <Card title="Swift" icon="swift" href="/languages/swift">
+    Add via Swift Package Manager. `String+StringZilla` extension adds `findFirst(substring:)`, `findLast(substring:)`, `findFirst(characterFrom:)`, `utf8CaseFoldedBytes()`, `utf8CaseInsensitiveFind(substring:)`, `hash(seed:)`, and `sha256()`.
+  </Card>
+  <Card title="Go" icon="golang" href="/languages/go">
+    `go get github.com/ashvardanian/stringzilla/golang@latest`. Mirrors Go's `strings` package API: `sz.Contains`, `sz.Index`, `sz.LastIndex`, `sz.IndexByte`, `sz.IndexAny`, `sz.Count`. Also exposes `sz.Hash`, `sz.NewHasher`, `sz.NewSha256`, and Unicode case folding. Requires a pre-built shared C library.
+  </Card>
+  <Card title="CUDA (C++ 17)" icon="bolt" href="/advanced/cuda-gpu">
+    `#include <stringzillas/stringzillas.cuh>` for batch operations on Nvidia GPUs. Tested on H100. Levenshtein distances on CUDA run 14x faster than CuDF's Python baseline. Use `szs_unified_alloc` for CPU/GPU shared memory.
+  </Card>
+</CardGroup>
+
+<Note>
+  Consider contributing if you need a feature that isn't yet implemented in your language's bindings. The [contributing guide](https://github.com/ashvardanian/StringZilla/blob/main/CONTRIBUTING.md) covers environment setup and the architecture of each binding layer.
+</Note>

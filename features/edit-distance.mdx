@@ -1,0 +1,188 @@
+---
+title: "Edit Distance"
+description: "Batch Levenshtein, Needleman-Wunsch, and Smith-Waterman scoring across CPU cores and Nvidia GPUs — up to 78× faster than common Python libraries."
+---
+
+Edit-distance and alignment-score computation lives in the **StringZillas** layer (`stringzillas` package / `stringzillas/` headers), which adds parallel CPU/GPU backends on top of the serial StringZilla core.
+
+<Note>
+By default all engines operate at the **byte level**. Use the `UTF8` engine variant when you need codepoint-level distances for multi-byte characters.
+</Note>
+
+## Python API
+
+### Levenshtein distance
+
+```python
+import stringzilla as sz
+import stringzillas as szs
+
+cpu_scope = szs.DeviceScope(cpu_cores=4)   # use 4 CPU cores
+gpu_scope = szs.DeviceScope(gpu_device=0)  # use GPU 0
+
+strings_a = sz.Strs(["kitten", "flaw"])
+strings_b = sz.Strs(["sitting", "lawn"])
+
+# Optional: transfer to device memory ahead of time
+strings_a = szs.to_device(strings_a)
+strings_b = szs.to_device(strings_b)
+
+engine = szs.LevenshteinDistances(
+    match=0, mismatch=2,      # substitution costs
+    open=3,  extend=1,        # gap costs (affine gap model)
+    capabilities=("serial",), # restrict to serial path; omit to use all SIMD
+)
+distances = engine(strings_a, strings_b, device=cpu_scope)
+assert int(distances[0]) == 3   # kitten → sitting
+assert int(distances[1]) == 2   # flaw → lawn
+```
+
+### UTF-8 codepoint distances
+
+```python
+engine_utf8 = szs.LevenshteinDistancesUTF8(capabilities=("serial",))
+strings_a = sz.Strs(["café", "αβγδ"])
+strings_b = sz.Strs(["cafe", "αγδ"])
+distances = engine_utf8(strings_a, strings_b, device=cpu_scope)
+assert int(distances[0]) == 1  # one substitution at codepoint level
+assert int(distances[1]) == 1  # one deletion at codepoint level
+```
+
+### Needleman-Wunsch alignment scores
+
+Provide a 256×256 substitution matrix as a NumPy `int8` array:
+
+```python
+import numpy as np
+
+substitution_matrix = np.zeros((256, 256), dtype=np.int8)
+substitution_matrix.fill(-1)                 # mismatch penalty
+np.fill_diagonal(substitution_matrix, 0)     # match score
+
+engine = szs.NeedlemanWunschScores(
+    substitution_matrix=substitution_matrix,
+    open=1,
+    extend=1,
+)
+scores = engine(strings_a, strings_b, device=cpu_scope)
+```
+
+### Smith-Waterman local alignment
+
+```python
+engine = szs.SmithWatermanScores(
+    substitution_matrix=substitution_matrix,
+    open=1,
+    extend=1,
+)
+scores = engine(strings_a, strings_b, device=cpu_scope)
+```
+
+## C API
+
+```c
+#include <stringzillas/stringzillas.h>
+
+szs_device_scope_t device = NULL;
+szs_device_scope_init_default(&device, NULL);
+
+szs_levenshtein_distances_t engine = NULL;
+szs_levenshtein_distances_init(
+    /* match */ 0, /* mismatch */ 1,
+    /* open  */ 1, /* extend   */ 1,
+    /* alloc */ NULL,
+    /* caps  */ sz_cap_serial_k,
+    &engine, NULL);
+
+// Pack strings into Arrow-like tape layout
+sz_sequence_u32tape_t strings_a = {data_a, offsets_a, count};
+sz_sequence_u32tape_t strings_b = {data_b, offsets_b, count};
+
+sz_size_t distances[count];
+szs_levenshtein_distances_u32tape(
+    engine, device,
+    &strings_a, &strings_b,
+    distances, sizeof(distances[0]));
+
+szs_levenshtein_distances_free(engine);
+szs_device_scope_free(device);
+```
+
+Additional tape functions follow the same pattern:
+
+- `szs_levenshtein_distances_utf8_{sequence,u32tape,u64tape}`
+- `szs_needleman_wunsch_scores_{sequence,u32tape,u64tape}`
+- `szs_smith_waterman_scores_{sequence,u32tape,u64tape}`
+
+## C++ API
+
+```cpp
+#include <stringzillas/similarities.hpp>
+#include <stringzilla/types.hpp>
+#include <fork_union.hpp>             // optional thread pool
+
+namespace sz  = ashvardanian::stringzilla;
+namespace szs = ashvardanian::stringzillas;
+
+std::vector<std::string> left  = {"kitten", "flaw"};
+std::vector<std::string> right = {"sitting", "lawn"};
+
+sz::arrow_strings_tape<char, sz::size_t, std::allocator<char>> tape_a, tape_b;
+tape_a.try_assign(left.begin(),  left.end());
+tape_b.try_assign(right.begin(), right.end());
+
+// Single-threaded
+using levenshtein_t = szs::levenshtein_distances<
+    char, szs::linear_gap_costs_t, std::allocator<char>, sz_cap_serial_k>;
+levenshtein_t engine {
+    szs::uniform_substitution_costs_t{0, 1},
+    szs::linear_gap_costs_t{1}};
+
+std::size_t distances[2];
+engine(tape_a, tape_b, distances);
+
+// Parallel with a thread pool
+fork_union::basic_pool_t pool;
+pool.try_spawn(std::thread::hardware_concurrency());
+engine(tape_a, tape_b, distances, pool);
+```
+
+## Rust API
+
+```rust
+use stringzillas::{LevenshteinDistances, NeedlemanWunschScores, SmithWatermanScores};
+
+let engine = LevenshteinDistances::new(0, 1, 1, 1, None);
+let distances = engine.compute(&strings_a, &strings_b, device_scope)?;
+
+let nw_engine = NeedlemanWunschScores::new(substitution_matrix, 1, 1, None);
+let scores = nw_engine.compute(&strings_a, &strings_b, device_scope)?;
+```
+
+## Performance
+
+### Levenshtein distance — proteins ~10 000 chars, 100 pairs
+
+| Library | Time |
+|---|---|
+| JellyFish | 62.3 s |
+| EditDistance | 32.9 s |
+| **StringZilla** | **0.8 s** |
+
+### Needleman-Wunsch — proteins ~1 000 amino acids
+
+| Library | x86 | ARM |
+|---|---|---|
+| BioPython | 25.8 s | — |
+| **StringZilla** | **7.8 s** | — |
+
+### Levenshtein — text lines ~100 bytes (CUPS = comparisons per second)
+
+| Implementation | x86 CUPS | ARM CUPS | CUDA CUPS |
+|---|---|---|---|
+| NLTK + CuDF | 1.6 M | 1.3 M | 6.5 B |
+| **StringZilla** | **3.4 B** | **1.6 B** | **93.7 B** |
+
+<Tip>
+Call `szs.to_device()` before the hot loop to transfer string buffers to device memory ahead of time, avoiding repeated transfer overhead across multiple engine calls.
+</Tip>

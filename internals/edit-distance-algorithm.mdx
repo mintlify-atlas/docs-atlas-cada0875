@@ -1,0 +1,117 @@
+---
+title: "Edit Distance Algorithm"
+description: "StringZilla's anti-diagonal traversal for Levenshtein edit distance: why it vectorizes better than the standard row-by-row approach, and how it generalizes to weighted substitutions."
+---
+
+Levenshtein distance counts the minimum number of insertions, deletions, and substitutions needed to transform one string into another. It is used in spell-checking, fuzzy matching, and bioinformatics.
+
+## Standard row-by-row algorithm
+
+The classic algorithm fills an (n+1) × (m+1) matrix row by row. The space-optimized variant keeps only two rows at a time, reducing memory to O(min(n, m)).
+
+The problem with vectorizing row-by-row evaluation is a **data dependency**: the insertion cost for cell `(i, j)` depends on cell `(i, j-1)` in the same row. This sequential dependency prevents computing multiple cells in a row in parallel.
+
+```
+Row-by-row — computing row 4:
+
+    ∅  A  B  C  D  E
+ ∅  0  1  2  3  4  5
+ P  1  ░  ░  ░  ░  ░
+ Q  2  ■  ■  ■  ■  ■
+ R  3  ■  ■  □  →  .
+ S  4  .  .  .  .  .   ← computing this row
+ T  5  .  .  .  .  .
+
+Legend:
+  ░ = already computed, forgotten
+  ■ = stored in the two-row buffer
+  □ = currently computing
+  → = data dependency direction
+  . = not yet computed
+```
+
+## StringZilla's anti-diagonal approach
+
+StringZilla evaluates **anti-diagonals** instead of rows. All cells on a given anti-diagonal are independent of each other — there is no data dependency between them — so an entire diagonal can be computed in parallel with SIMD.
+
+```
+Anti-diagonal — computing diagonal 5:
+
+    ∅  A  B  C  D  E
+ ∅  0  1  2  3  4  5
+ P  1  ░  ░  ■  ■  □
+ Q  2  ░  ■  ■  □  ↘
+ R  3  ■  ■  □  ↘  .
+ S  4  ■  □  ↘  .  .
+ T  5  □  ↘  .  .  .
+
+Legend:
+  ░ = processed and forgotten
+  ■ = stored (3 diagonals)
+  □ = computing in parallel now
+  ↘ = movement direction
+  . = to compute later
+```
+
+Instead of storing 2 rows, the algorithm stores **3 diagonals**:
+
+- **Substitution costs** come from the earlier diagonal (two steps back).
+- **Insertion and deletion costs** come from the later diagonal (one step back).
+
+Each cell on the current diagonal can be computed independently, enabling SIMD to evaluate multiple cells simultaneously.
+
+## Implementation
+
+```cpp
+#include <stringzillas/stringzillas.h>
+
+// C API — batch Levenshtein over many string pairs
+szs_device_scope_t device = NULL;
+szs_device_scope_init_default(&device, NULL);
+
+szs_levenshtein_distances_t engine = NULL;
+szs_levenshtein_distances_init(0, 1, 1, 1, NULL, sz_cap_serial_k, &engine, NULL);
+
+sz_sequence_u32tape_t strings_a = {data_a, offsets_a, count};
+sz_sequence_u32tape_t strings_b = {data_b, offsets_b, count};
+
+sz_size_t distances[count];
+szs_levenshtein_distances_u32tape(engine, device,
+    &strings_a, &strings_b, distances, sizeof(distances[0]), NULL);
+
+szs_levenshtein_distances_free(engine);
+szs_device_scope_free(device);
+```
+
+## UTF-8 codepoint-level distances
+
+By default, Levenshtein distance operates at the byte level. For codepoint-level distances on UTF-8 input, use the UTF-8 engine:
+
+```python
+import stringzillas as szs
+
+engine = szs.LevenshteinDistancesUTF8(match=0, mismatch=1, open=1, extend=1)
+# "αβγδ" vs "αγδ" — 1 codepoint deleted (β), not 2 bytes
+```
+
+```c
+szs_levenshtein_distances_utf8_t engine = NULL;
+szs_levenshtein_distances_utf8_init(0, 1, 1, 1, NULL, sz_cap_serial_k, &engine, NULL);
+szs_levenshtein_distances_utf8_u32tape(engine, device, &a, &b, distances, stride, NULL);
+```
+
+## Generalization to weighted edit distances
+
+The anti-diagonal approach extends naturally to **weighted substitution costs**, where the cost of replacing character `a` with character `b` is looked up in a 256×256 matrix rather than being a fixed constant. This is the foundation of the Needleman-Wunsch and Smith-Waterman algorithms used in bioinformatics.
+
+## Algorithms considered and not used
+
+| Algorithm | Reason not used |
+|-----------|----------------|
+| Hirschberg divide-and-conquer | Reduces space to O(n+m) but adds overhead not worth it for short strings |
+| Levenshtein automata | Effective when one string is fixed and many queries arrive; out of scope here |
+| Shift-Or (Bitap) / RapidFuzz approach | Bit-parallel, excellent for bounded-k search; slower than the diagonal approach for exact distances |
+
+## Further reading
+
+- [Faster Levenshtein Distances with a SIMD-friendly Traversal Order](https://ashvardanian.com/posts/levenshtein-diagonal) — the blog post describing the anti-diagonal design in detail.

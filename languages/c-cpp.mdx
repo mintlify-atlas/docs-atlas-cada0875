@@ -1,0 +1,373 @@
+---
+title: "C and C++"
+description: "Integrate StringZilla into C 99 and C++ 11 projects via a single header file. Covers search, hashing, Unicode, similarity scoring, and more."
+---
+
+## Installation
+
+StringZilla is header-only. Choose the integration method that fits your project:
+
+<Tabs>
+  <Tab title="Copy header">
+    Copy `stringzilla/stringzilla.h` (or `.hpp` for C++) directly into your project — no build system changes required.
+  </Tab>
+  <Tab title="Git submodule">
+    ```bash
+    git submodule add https://github.com/ashvardanian/StringZilla.git external/stringzilla
+    git submodule update --init --recursive
+    ```
+  </Tab>
+  <Tab title="CMake FetchContent">
+    ```cmake
+    FetchContent_Declare(
+        stringzilla
+        GIT_REPOSITORY https://github.com/ashvardanian/StringZilla.git
+        GIT_TAG main
+    )
+    FetchContent_MakeAvailable(stringzilla)
+    ```
+  </Tab>
+  <Tab title="Shared library">
+    Build and link against `libstringzilla_shared` for dynamic runtime dispatch across CPU generations.
+
+    ```bash
+    cmake -B build_shared -D STRINGZILLA_BUILD_SHARED=1 -D CMAKE_BUILD_TYPE=Release
+    cmake --build build_shared --target stringzilla_shared
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## C 99 API
+
+All C functions are prefixed with `sz_`. Strings are represented as `sz_string_view_t` — a pointer plus a length. No null termination required.
+
+```c
+#include <stringzilla/stringzilla.h>
+
+sz_string_view_t haystack = {your_text, your_text_length};
+sz_string_view_t needle   = {your_subtext, your_subtext_length};
+
+// Substring search — returns a pointer into haystack, or NULL if not found
+sz_cptr_t ptr = sz_find(haystack.start, haystack.length, needle.start, needle.length);
+sz_size_t pos = ptr ? (sz_size_t)(ptr - haystack.start) : SZ_SIZE_MAX;
+
+// Reverse search
+sz_cptr_t rptr = sz_rfind(haystack.start, haystack.length, needle.start, needle.length);
+
+// Single byte
+sz_cptr_t bptr  = sz_find_byte(haystack.start, haystack.length, needle.start);
+sz_cptr_t rbptr = sz_rfind_byte(haystack.start, haystack.length, needle.start);
+
+// Byte-set search
+sz_cptr_t sptr  = sz_find_byteset(haystack.start, haystack.length, bitset_ptr);
+sz_cptr_t rsptr = sz_rfind_byteset(haystack.start, haystack.length, bitset_ptr);
+
+// Comparison
+sz_ordering_t ord = sz_order(a.start, a.length, b.start, b.length);
+sz_bool_t     eq  = sz_equal(a.start, a.length, b.start, b.length);
+```
+
+### LibC equivalents
+
+| LibC | StringZilla |
+|------|-------------|
+| `memmem` / `strstr` | `sz_find` |
+| `memchr` / `strchr` | `sz_find_byte` |
+| `memrchr` | `sz_rfind_byte` |
+| `strcspn` | `sz_find_byteset` |
+| `memcmp` / `strcmp` | `sz_order`, `sz_equal` |
+
+### Hashing
+
+```c
+// One-shot hash with seed
+sz_u64_t hash = sz_hash(haystack.start, haystack.length, 42);
+
+// Byte sum (simple checksum)
+sz_u64_t checksum = sz_bytesum(haystack.start, haystack.length);
+
+// Incremental hash
+sz_hash_state_t state;
+sz_hash_state_init(&state, 42);
+sz_hash_state_update(&state, haystack.start, 1);
+sz_hash_state_update(&state, haystack.start + 1, haystack.length - 1);
+sz_u64_t streamed = sz_hash_state_digest(&state);
+
+// SHA-256
+sz_u8_t digest[32];
+sz_sha256_state_t sha_state;
+sz_sha256_state_init(&sha_state);
+sz_sha256_state_update(&sha_state, haystack.start, haystack.length);
+sz_sha256_state_digest(&sha_state, digest);
+```
+
+### Sorting sequences
+
+```c
+sz_sequence_t array = {your_handle, your_count, your_get_start, your_get_length};
+sz_sorted_idx_t order[your_count];
+sz_sequence_argsort(&array, NULL, order);  // NULL uses default allocator
+```
+
+### Small String Optimization (`sz_string_t`)
+
+StringZilla provides a 32-byte SSO string that can store up to 22 characters on the stack — matching Clang's layout:
+
+```c
+sz_memory_allocator_t allocator;
+sz_string_t string;
+
+sz_string_init(&string);
+sz_string_is_on_stack(&string);  // sz_true_k
+
+sz_string_grow(&string, 100, &allocator);
+sz_string_expand(&string, 0, "_Hello_", 7, &allocator);
+sz_string_expand(&string, SZ_SIZE_MAX, "world", 5, &allocator);
+sz_string_erase(&string, 0, 1);
+
+sz_ptr_t  start;
+sz_size_t length, space;
+sz_bool_t is_external;
+sz_string_unpack(string, &start, &length, &space, &is_external);
+// sz_equal(start, "Hello_world", 11) == sz_true_k
+
+sz_string_free(&string, &allocator);
+```
+
+### Unicode
+
+```c
+char source[] = "Straße";
+char destination[64];  // at least 3× source length
+sz_size_t result_len = sz_utf8_case_fold(source, strlen(source), destination);
+// destination → "strasse", result_len = 7
+
+sz_utf8_case_insensitive_needle_metadata_t metadata = {};
+sz_size_t match_length;
+sz_cptr_t match = sz_utf8_case_insensitive_find(
+    haystack, haystack_len,
+    needle, needle_len,
+    &metadata,      // reuse for queries with the same needle
+    &match_length
+);
+```
+
+---
+
+## C++ 11 API
+
+The C++ wrapper lives in `ashvardanian::stringzilla` and provides two STL-compatible classes: `sz::string_view` (non-owning) and `sz::string` (owning, with SSO).
+
+```cpp
+#include <stringzilla/stringzilla.hpp>
+
+namespace sz = ashvardanian::stringzilla;
+
+sz::string      haystack = "some string";
+sz::string_view needle   = sz::string_view(haystack).substr(0, 4);
+
+auto pos  = haystack.find(needle);   // or rfind
+auto hash = std::hash<sz::string_view>{}(haystack);
+
+haystack.find_first_of(" \v\t");     // or find_last_of, find_first_not_of, find_last_not_of
+haystack.starts_with(needle);        // or ends_with
+haystack.contains(needle);           // available from C++ 23 in STL, here from C++ 11
+haystack.compare(needle);            // or haystack <=> needle in C++ 20
+```
+
+### String literals
+
+```cpp
+using sz::literals::operator""_sv;
+
+auto a = "some string";      // const char*
+auto b = "some string"sv;    // std::string_view
+auto c = "some string"_sv;   // sz::string_view
+```
+
+### Unicode
+
+```cpp
+namespace sz = ashvardanian::stringzilla;
+
+// Single search
+sz::string_view text = "Hello World";
+auto [offset, length] = text.utf8_case_insensitive_find("HELLO");
+
+// Repeated searches with pre-compiled pattern (faster)
+sz::utf8_case_insensitive_needle pattern("hello");
+for (auto const& h : haystacks)
+    auto match = h.utf8_case_insensitive_find(pattern);
+```
+
+### Beyond the STL — Python-style API
+
+StringZilla adds several APIs familiar from Python that are missing or awkward in the STL:
+
+```cpp
+// Trimming
+text.lstrip(sz::whitespaces_set()).rstrip(sz::newlines_set());
+
+// Splitting — lazily-evaluated ranges
+for (auto line : haystack.split("\r\n"))
+    for (auto word : line.split(sz::byteset(" \t.,;:!?")))
+        std::cout << word << std::endl;
+
+// Partitioning
+auto [before, match, after] = haystack.partition(':');
+auto [before, match, after] = haystack.partition(sz::byteset(":;"));
+auto [before, match, after] = haystack.rpartition(sz::whitespaces_set());
+```
+
+### Concatenation without allocations
+
+```cpp
+auto email = sz::concatenate(name, "@", domain, ".", tld);  // 0 allocations
+auto email = name | "@" | domain | "." | tld;               // 0 allocations
+sz::string email = name | "@" | domain | "." | tld;         // 1 allocation
+```
+
+### Random string generation
+
+```cpp
+auto protein = sz::string::random(300, "ARNDCQEGHILKMFPSTWYV");
+auto dna     = sz::basic_string<custom_allocator>::random(3'000'000'000, "ACGT");
+
+dna.fill_random("ACGT");                         // in-place, noexcept
+dna.fill_random(&std::rand, "ACGT");             // custom generator
+
+char uuid[36];
+sz::fill_random(sz::string_span(uuid, 36), "0123456789abcdef-");
+```
+
+### Bulk replacements
+
+```cpp
+haystack.replace_all(needle, replacement);
+haystack.replace_all(sz::byteset(""), replacement);
+haystack.try_replace_all(needle, replacement);   // returns false on allocation failure
+haystack.lookup(sz::look_up_table::identity());  // LUT transform
+```
+
+### Sorting
+
+```cpp
+std::vector<std::string> data({"c", "b", "a"});
+std::vector<std::size_t> order = sz::argsort(data);
+
+// With explicit memory control
+sz::argsort(data.begin(), data.end(), order.data(),
+            [](auto const& x) -> sz::string_view { return x; });
+```
+
+### STL container integration
+
+```cpp
+std::map<std::string, int, sz::less>                           sorted_words;
+std::unordered_map<std::string, int, sz::hash, sz::equal_to>  words;
+
+// Or use sz::string as the key type directly
+std::map<sz::string, int>           sorted_words;
+std::unordered_map<sz::string, int> words;
+```
+
+---
+
+## Similarity scoring (C ABI)
+
+```cpp
+#include <stringzillas/stringzillas.h>
+
+szs_device_scope_t device = NULL;
+szs_device_scope_init_default(&device, NULL);
+
+szs_levenshtein_distances_t engine = NULL;
+szs_levenshtein_distances_init(0, 1, 1, 1, NULL, sz_cap_serial_k, &engine, NULL);
+
+sz_sequence_u32tape_t strings_a {data_a, offsets_a, count};
+sz_sequence_u32tape_t strings_b {data_b, offsets_b, count};
+
+sz_size_t distances[count];
+szs_levenshtein_distances_u32tape(engine, device, &strings_a, &strings_b,
+                                  distances, sizeof(distances[0]));
+
+szs_levenshtein_distances_free(engine);
+szs_device_scope_free(device);
+```
+
+UTF-8, Needleman-Wunsch, and Smith-Waterman variants follow the same pattern:
+
+- `szs_levenshtein_distances_utf8_{sequence,u32tape,u64tape}`
+- `szs_needleman_wunsch_scores_{sequence,u32tape,u64tape}`
+- `szs_smith_waterman_scores_{sequence,u32tape,u64tape}`
+
+### Similarity scoring (C++ templates)
+
+```cpp
+#include <stringzillas/similarities.hpp>
+#include <fork_union.hpp>
+
+namespace sz  = ashvardanian::stringzilla;
+namespace szs = ashvardanian::stringzillas;
+
+std::vector<std::string> left  = {"kitten", "flaw"};
+std::vector<std::string> right = {"sitting", "lawn"};
+
+sz::arrow_strings_tape<char, sz::size_t, std::allocator<char>> tape_a, tape_b;
+tape_a.try_assign(left.begin(), left.end());
+tape_b.try_assign(right.begin(), right.end());
+
+using levenshtein_t = szs::levenshtein_distances<
+    char, szs::linear_gap_costs_t, std::allocator<char>, sz_cap_serial_k>;
+levenshtein_t engine {szs::uniform_substitution_costs_t{0, 1}, szs::linear_gap_costs_t{1}};
+
+std::size_t distances[2];
+engine(tape_a, tape_b, distances);
+
+// Parallel execution with a thread pool
+fork_union::basic_pool_t pool;
+pool.try_spawn(std::thread::hardware_concurrency());
+engine(tape_a, tape_b, distances, pool);
+```
+
+---
+
+## Rolling fingerprints
+
+```c
+#include <stringzillas/stringzillas.h>
+
+szs_device_scope_t device = NULL;
+szs_device_scope_init_default(&device, NULL);
+
+szs_fingerprints_t engine = NULL;
+sz_size_t const dims = 1024;
+sz_size_t const window_widths[] = {4, 6, 8, 10};
+szs_fingerprints_init(dims, 256, window_widths, 4, NULL, sz_cap_serial_k, &engine, NULL);
+
+sz_sequence_u32tape_t texts = {data, offsets, count};
+sz_u32_t *min_hashes = (sz_u32_t*)szs_unified_alloc(count * dims * sizeof(*min_hashes));
+sz_u32_t *min_counts = (sz_u32_t*)szs_unified_alloc(count * dims * sizeof(*min_counts));
+szs_fingerprints_u32tape(engine, device, &texts,
+    min_hashes, dims * sizeof(*min_hashes),
+    min_counts, dims * sizeof(*min_counts));
+
+szs_fingerprints_free(engine);
+szs_device_scope_free(device);
+```
+
+---
+
+## Compilation flags
+
+| Flag | Effect |
+|------|--------|
+| `SZ_DEBUG` | Enables aggressive bounds checking in debug builds |
+| `SZ_DYNAMIC_DISPATCH` | Compiles all SIMD backends and dispatches at runtime |
+| `SZ_USE_MISALIGNED_LOADS` | Enables word-sized loads on platforms that support them (default: on for x86) |
+| `SZ_SAFETY_OVER_COMPATIBILITY` | Disables STL overloads considered error-prone |
+| `SZ_AVOID_STL` | Excludes `<string>` and `<string_view>` headers to reduce compile time |
+| `SZ_AVOID_LIBC` | Disables LibC usage (for embedded targets) |
+| `SZ_OVERRIDE_LIBC` | Overrides `memcpy`, `memset`, etc. with StringZilla implementations |

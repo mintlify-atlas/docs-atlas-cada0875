@@ -1,0 +1,136 @@
+---
+title: "Swift"
+description: "Use StringZilla in Swift for fast substring search, Unicode case folding, and hashing via String extensions and Swift Package Manager."
+---
+
+## Installation
+
+Add StringZilla as a Swift Package Manager dependency in your `Package.swift`:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/ashvardanian/stringzilla")
+]
+```
+
+Then import the module in your source files:
+
+```swift
+import StringZilla
+```
+
+---
+
+## Substring search
+
+StringZilla extends Swift's `String` with forward and reverse substring search:
+
+```swift
+var s = "Hello, world! Welcome to StringZilla. 👋"
+
+// Find first/last substring
+s[s.findFirst(substring: "world")!...]
+// → "world! Welcome to StringZilla. 👋"
+
+s[s.findLast(substring: "o")!...]
+// → "o StringZilla. 👋"
+```
+
+---
+
+## Character set search
+
+```swift
+// Find first character that belongs to a set
+s[s.findFirst(characterFrom: "aeiou")!...]
+// → "ello, world! Welcome to StringZilla. 👋"
+
+// Find last character that belongs to a set
+s[s.findLast(characterFrom: "aeiou")!...]
+// → "a. 👋"
+
+// Find first character that does NOT belong to a set
+s[s.findFirst(characterNotFrom: "aeiou")!...]
+// → "Hello, world! Welcome to StringZilla. 👋"
+```
+
+---
+
+## Unicode
+
+StringZilla implements full Unicode case folding and case-insensitive search, covering 1M+ codepoints (including `ß → ss`, ligatures like `ﬁ → fi`, and special folds like `µ → μ`):
+
+```swift
+import StringZilla
+
+// Case folding — returns [UInt8]
+let folded = "Straße".utf8CaseFoldedBytes()
+print(String(decoding: folded, as: UTF8.self))  // "strasse"
+```
+
+Case-insensitive substring search returns a `Range<String.Index>` if found:
+
+```swift
+let haystack =
+    "Die Temperaturschwankungen im kosmischen Mikrowellenhintergrund sind ein Maß von etwa 20 µK.\n"
+    + "Typografisch sieht man auch: ein Maß von etwa 20 μK."
+let needle = "EIN MASS VON ETWA 20 μK"
+
+if let range = haystack.utf8CaseInsensitiveFind(substring: needle) {
+    print(haystack[range])  // "ein Maß von etwa 20 µK"
+}
+```
+
+For repeated searches, pre-compile the needle metadata once:
+
+```swift
+let compiledNeedle = Utf8CaseInsensitiveNeedle(needle)
+if let range = compiledNeedle.findFirst(in: haystack) {
+    print(haystack[range])
+}
+```
+
+<Tip>
+Pre-compiling the needle with `Utf8CaseInsensitiveNeedle` avoids recomputing metadata on every search — useful when searching the same pattern across many strings.
+</Tip>
+
+---
+
+## Hashing
+
+StringZilla provides a stable 64-bit non-cryptographic hash:
+
+```swift
+import StringZilla
+
+// One-shot hashing — stable output across all platforms
+let hash = "Hello, world!".hash(seed: 42)
+
+// Incremental hashing for streaming data
+var hasher = StringZillaHasher(seed: 42)
+hasher.update("Hello, ")
+hasher.update("world!")
+let streamedHash = hasher.digest()
+
+assert(hash == streamedHash)
+```
+
+---
+
+## SHA-256
+
+StringZilla provides both one-shot and incremental SHA-256:
+
+```swift
+import StringZilla
+
+// One-shot — returns [UInt8] (32 bytes)
+let digest = "Hello, world!".sha256()
+
+// Incremental
+var hasher = StringZillaSha256()
+hasher.update("Hello, ")
+hasher.update("world!")
+let digestBytes = hasher.digest()     // [UInt8] (32 bytes)
+let digestHex   = hasher.hexdigest()  // String (64 hex chars)
+```
